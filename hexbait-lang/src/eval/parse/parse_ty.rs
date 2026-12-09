@@ -9,7 +9,7 @@ use crate::{
     Int,
     compile::{
         Span,
-        ir::{Expr, NamedStructRef, ParseType, ParseTypeKind, RepeatKind},
+        ir::{Expr, ParseType, ParseTypeKind, RepeatKind},
     },
     eval::{
         BytesValue, Provenance, Value, ValueKind,
@@ -129,14 +129,13 @@ impl ParseContext<'_> {
     ) -> Result<Value> {
         let value = match &parse_type.kind {
             ParseTypeKind::Named { struct_ref } => {
-                let r#struct = match struct_ref {
-                    NamedStructRef::Local(local_struct_id) => {
-                        self.local_struct_ctx.struct_with_id(*local_struct_id)
-                    }
-                };
+                let r#struct = self
+                    .world
+                    .resolve_named_struct_ref(struct_ref)
+                    .static_analysis_expect();
 
                 let mut struct_ctx = StructContext::new();
-                self.eval_struct_content(&r#struct.content, cursor, &mut struct_ctx)?;
+                self.eval_struct_content(&r#struct.ir().content, cursor, &mut struct_ctx)?;
                 struct_ctx.into_value()
             }
             ParseTypeKind::Bytes { repetition } => match &repetition.kind {

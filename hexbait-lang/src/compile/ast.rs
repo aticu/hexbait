@@ -1,6 +1,7 @@
 //! Implements the abstract syntax tree.
 
 use crate::compile::{
+    FileId,
     lexer::TokenKind::{self, *},
     span::Span,
     syntax::{NodeKind, SyntaxKind, SyntaxNode, SyntaxToken},
@@ -17,8 +18,8 @@ pub trait AstNode: Sized {
     fn syntax(&self) -> &SyntaxNode;
 
     /// Returns the span of the AST node.
-    fn span(&self) -> Span {
-        Span::from(self.syntax().text_range())
+    fn span(&self, file_id: FileId) -> Span {
+        Span::from((self.syntax().text_range(), file_id))
     }
 
     /// Returns all token children.

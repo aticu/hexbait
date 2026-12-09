@@ -1,9 +1,10 @@
 //! Implements the state for the hexbait parser.
 
-use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
-use hexbait_builtin_parsers::built_in_format_descriptions;
+use hexbait_builtin_parsers::BUILTIN_WORLD;
 use hexbait_common::AbsoluteOffset;
+use hexbait_lang::compile::{CompileResult, Diagnostics, InputFile, World, compile_files};
 
 /// The type of parser to use.
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -11,9 +12,7 @@ pub enum ParseType {
     /// Use no parser.
     None,
     /// Use a built-in parser.
-    Builtin(&'static str),
-    /// Use a custom parser.
-    Custom(PathBuf),
+    Builtin(Box<str>),
 }
 
 impl ParseType {
@@ -22,24 +21,6 @@ impl ParseType {
         match self {
             ParseType::None => Cow::Borrowed("none"),
             ParseType::Builtin(name) => Cow::Borrowed(name),
-            ParseType::Custom(path_buf) => {
-                if let Some(file_name) = path_buf.file_name() {
-                    match file_name.to_string_lossy() {
-                        Cow::Borrowed(name) => {
-                            Cow::Borrowed(name.strip_suffix(".hbl").unwrap_or(name))
-                        }
-                        Cow::Owned(name) => {
-                            if let Some(name) = name.strip_suffix(".hbl") {
-                                Cow::Owned(String::from(name))
-                            } else {
-                                Cow::Owned(name)
-                            }
-                        }
-                    }
-                } else {
-                    path_buf.to_string_lossy()
-                }
-            }
         }
     }
 }
@@ -50,20 +31,66 @@ pub struct ParseState {
     pub parse_type: ParseType,
     /// The offset at which to parse.
     pub parse_offset: AbsoluteOffset,
-    /// The built-in format description.
-    pub built_in_format_descriptions: BTreeMap<&'static str, hexbait_lang::compile::ir::File>,
     /// The path to the custom parser definitions.
-    pub custom_parsers: Vec<PathBuf>,
+    custom_parsers: Vec<PathBuf>,
+    /// The parsing world that contains user parser definitions.
+    user_world: Option<Arc<World>>,
+    /// Diagnostics from compiling the user world.
+    user_diagnostics: Option<Diagnostics>,
 }
 
 impl ParseState {
     /// Creates a new parse state.
     pub fn new(custom_parsers: Vec<PathBuf>) -> ParseState {
-        ParseState {
+        let mut state = ParseState {
             parse_type: ParseType::None,
             parse_offset: AbsoluteOffset::from(0),
-            built_in_format_descriptions: built_in_format_descriptions(),
             custom_parsers,
+            user_world: None,
+            user_diagnostics: None,
+        };
+        state.compile_user_world();
+
+        state
+    }
+
+    /// The compiled user world.
+    pub fn user_world(&self) -> Option<&Arc<World>> {
+        self.user_world.as_ref()
+    }
+
+    /// The diagnostics from compiling the user world.
+    pub fn user_diagnostics(&self) -> Option<&Diagnostics> {
+        self.user_diagnostics.as_ref()
+    }
+
+    /// Compiles the user world.
+    fn compile_user_world(&mut self) {
+        let mut files = Vec::new();
+        for path in &self.custom_parsers {
+            let name = path.to_string_lossy();
+            let content = std::fs::read_to_string(path).unwrap();
+            files.push((name, content));
         }
+        let mapped_files = files
+            .iter()
+            .map(|(name, content)| InputFile::from_name_and_content(name, content))
+            .collect::<Vec<_>>();
+
+        (self.user_world, self.user_diagnostics) =
+            match compile_files(&mapped_files, &BUILTIN_WORLD) {
+                CompileResult::NoDiagnostics { ir: _, world } => (Some(Arc::new(world)), None),
+                CompileResult::WithWarnings {
+                    ir: _,
+                    world,
+                    diagnostics,
+                } => (Some(Arc::new(world)), Some(diagnostics)),
+                CompileResult::Failure { diagnostics } => (None, Some(diagnostics)),
+            };
+    }
+
+    /// Performs necessary bookkeeping at the end of a frame.
+    pub fn end_of_frame(&mut self) {
+        self.compile_user_world();
     }
 }

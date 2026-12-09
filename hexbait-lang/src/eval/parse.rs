@@ -3,9 +3,12 @@
 use std::fmt;
 
 use crate::{
-    compile::ir::{
-        Block, File, IfChain, LetStatement, LocalStructId, ReplStatement, Scope, ScopeKind, Struct,
-        StructContent, StructContentKind, StructField,
+    compile::{
+        StructId, World,
+        ir::{
+            Block, IfChain, LetStatement, ReplStatement, Scope, ScopeKind, StructContent,
+            StructContentKind, StructField,
+        },
     },
     eval::{
         Provenance, ValueKind,
@@ -42,8 +45,8 @@ pub struct ParseResult {
 
 /// Evaluates the given IR on the given input.
 pub fn eval_struct(
-    file: &File,
-    struct_id: LocalStructId,
+    world: &World,
+    struct_id: StructId,
     view: View,
     start_offset: RelativeOffset,
 ) -> ParseResult {
@@ -54,12 +57,12 @@ pub fn eval_struct(
 
     let mut parse_ctx = ParseContext {
         diagnostics: Diagnostics::new(),
-        local_struct_ctx: LocalStructCtx::File(file),
+        world,
     };
 
     parse_ctx
         .eval_struct_content(
-            &file.struct_with_id(struct_id).unwrap().content,
+            &world.resolve_struct_id(struct_id).unwrap().ir().content,
             &mut cursor,
             &mut struct_ctx,
         )
@@ -73,6 +76,7 @@ pub fn eval_struct(
 
 /// Evaluates the given IR REPL statement on the given view.
 pub fn eval_repl_statement(
+    world: &World,
     repl_statement: &ReplStatement,
     endianness: Endianness,
     view: View,
@@ -82,7 +86,7 @@ pub fn eval_repl_statement(
 
     let mut parse_ctx = ParseContext {
         diagnostics: Diagnostics::new(),
-        local_struct_ctx: LocalStructCtx::ReplStatement(repl_statement),
+        world,
     };
 
     match parse_ctx.eval_expr(
@@ -108,33 +112,13 @@ pub fn eval_repl_statement(
     }
 }
 
-/// The context that is used to resolve local struct IDs.
-#[derive(Debug)]
-enum LocalStructCtx<'ir> {
-    /// Local struct IDs come from the given file.
-    File(&'ir File),
-    /// Local struct IDs come from the given REPL statment.
-    ReplStatement(&'ir ReplStatement),
-}
-
-impl<'ir> LocalStructCtx<'ir> {
-    /// Resolves a local struct ID.
-    fn struct_with_id(&self, id: LocalStructId) -> &'ir Struct {
-        match self {
-            LocalStructCtx::File(file) => file.struct_with_id(id),
-            LocalStructCtx::ReplStatement(repl_statement) => repl_statement.struct_with_id(id),
-        }
-        .static_analysis_expect()
-    }
-}
-
 /// The context used during parsing.
 #[derive(Debug)]
 struct ParseContext<'ir> {
     /// Stores the diagnostics during parsing.
     diagnostics: Diagnostics,
-    /// The context used to evaluate local struct IDs.
-    local_struct_ctx: LocalStructCtx<'ir>,
+    /// The world where the IR definitions are stored.
+    world: &'ir World,
 }
 
 impl ParseContext<'_> {

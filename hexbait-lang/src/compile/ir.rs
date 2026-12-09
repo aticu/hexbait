@@ -11,10 +11,14 @@ use smol_str::SmolStr;
 
 use crate::{
     Int,
-    compile::{Span, syntax::SyntaxToken},
+    compile::{
+        FileId, FileName, Span,
+        syntax::SyntaxToken,
+        world::{LocalStructId, StructId},
+    },
 };
 
-pub use analysis::{check_file, check_repl_statement};
+pub use analysis::{StructTy, check_files, check_repl_statement};
 pub use expr::*;
 pub use lowering::{lower_file, lower_repl_statement};
 pub use magic_finding::MagicValue;
@@ -57,6 +61,7 @@ impl Symbol {
 }
 
 /// A symbol in the language along with a span.
+#[derive(Hash, PartialEq, Eq, Clone)]
 pub struct Spanned<T> {
     /// The text of the symbol.
     pub inner: T,
@@ -70,9 +75,9 @@ impl<T: fmt::Debug> fmt::Debug for Spanned<T> {
     }
 }
 
-impl<T: From<SyntaxToken>> From<SyntaxToken> for Spanned<T> {
-    fn from(token: SyntaxToken) -> Self {
-        let span = Span::from(token.text_range());
+impl<T: From<SyntaxToken>> From<(SyntaxToken, FileId)> for Spanned<T> {
+    fn from((token, file_id): (SyntaxToken, FileId)) -> Self {
+        let span = Span::from((token.text_range(), file_id));
         Spanned {
             inner: T::from(token),
             span,
@@ -83,6 +88,10 @@ impl<T: From<SyntaxToken>> From<SyntaxToken> for Spanned<T> {
 /// A single file in the hexbait language.
 #[derive(Debug)]
 pub struct File {
+    /// The name of the file.
+    name: FileName,
+    /// The content of the file
+    content: Box<str>,
     /// The main struct of the file.
     structs: Vec<Struct>,
 }
@@ -96,6 +105,16 @@ impl File {
     /// Returns the struct with the given ID.
     pub fn struct_with_id(&self, id: LocalStructId) -> Option<&Struct> {
         self.structs.get(id.idx)
+    }
+
+    /// The name of the file.
+    pub fn name(&self) -> &FileName {
+        &self.name
+    }
+
+    /// The content of the file.
+    pub fn content(&self) -> &str {
+        &self.content
     }
 }
 
@@ -121,28 +140,53 @@ impl ReplStatement {
 }
 
 /// A named struct in the hexbait language.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Struct {
+    /// The span of the struct.
+    pub span: Span,
+    /// The name of the struct.
+    pub name: Option<Box<str>>,
     /// The content of the struct.
     pub content: Vec<StructContent>,
+    /// Whether the struct is at the file root.
+    pub is_at_file_root: bool,
 }
 
-/// The identifier of a struct within a single file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct LocalStructId {
-    /// The index into the `Vec<Struct>` of the file.
-    idx: usize,
+impl Struct {
+    /// Whether the struct is private.
+    pub fn is_private(&self) -> bool {
+        self.name.as_ref().is_some_and(|name| name.starts_with('_')) || !self.is_at_file_root
+    }
 }
 
 /// A reference to a named struct.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum NamedStructRef {
-    /// A reference to a struct in the same file.
-    Local(LocalStructId),
+    /// A reference to a struct by a struct ID.
+    ById {
+        /// The span of the reference.
+        span: Span,
+        /// The ID of the struct.
+        struct_id: StructId,
+    },
+    /// A reference to a struct by a path.
+    ByPath {
+        /// The span of the path.
+        span: Span,
+        /// The path.
+        path: StructPath,
+    },
+}
+
+/// A path to a struct like `a::b`.
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+pub struct StructPath {
+    /// The components of the path.
+    components: Vec<Symbol>,
 }
 
 /// The content of a struct.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StructContent {
     /// The kind of the content.
     pub kind: StructContentKind,
@@ -151,7 +195,7 @@ pub struct StructContent {
 }
 
 /// The possible kind of a `struct` content in the hexbait language.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StructContentKind {
     /// A field of the `struct`.
     Field(StructField),
@@ -168,7 +212,7 @@ pub enum StructContentKind {
 }
 
 /// A single block with struct content.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Block {
     /// The content of the block.
     pub content: Vec<StructContent>,
@@ -177,7 +221,7 @@ pub struct Block {
 }
 
 /// A field of a `struct`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StructField {
     /// The name of the `struct` field.
     pub name: Spanned<Symbol>,
@@ -188,7 +232,7 @@ pub struct StructField {
 }
 
 /// A `let` statement.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LetStatement {
     /// The name of the computed value.
     pub name: Spanned<Symbol>,
@@ -197,7 +241,7 @@ pub struct LetStatement {
 }
 
 /// A `scope` kind.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ScopeKind {
     /// Defines a scope by a start and an optional end offset in the current scope.
     At {
@@ -214,7 +258,7 @@ pub enum ScopeKind {
 }
 
 /// A declaration found in a `struct`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Declaration {
     /// The kind of the declaration.
     pub kind: DeclarationKind,
@@ -223,7 +267,7 @@ pub struct Declaration {
 }
 
 /// The kind of a declaration found in a `struct`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DeclarationKind {
     /// Declares the endianness.
     Endianness(Endianness),
@@ -255,7 +299,7 @@ pub enum DeclarationKind {
 }
 
 /// A chain of `if` statements.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IfChain {
     /// The `if` blocks.
     ///
@@ -266,7 +310,7 @@ pub struct IfChain {
 }
 
 /// A conditionally executed block.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IfBlock {
     /// The expression that determines if the block is executed.
     pub condition: Expr,
@@ -275,7 +319,7 @@ pub struct IfBlock {
 }
 
 /// Parses the contained fields in a separate scope.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Scope {
     /// The kind of the scope.
     pub kind: ScopeKind,
@@ -284,7 +328,7 @@ pub struct Scope {
 }
 
 /// A description of a parsing type.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ParseType {
     /// The kind of parsing type.
     pub kind: ParseTypeKind,
@@ -293,7 +337,7 @@ pub struct ParseType {
 }
 
 /// The different types that can be parsed.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ParseTypeKind {
     /// Parses a type of the given name.
     Named {
@@ -452,7 +496,7 @@ impl<'info> Iterator for FlagsIter<'info> {
 }
 
 /// The type of a repetition of a repeating parse type.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Repetition {
     /// The kind of the repetition.
     pub kind: RepeatKind,
@@ -461,7 +505,7 @@ pub struct Repetition {
 }
 
 /// The kind of a repetition.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum RepeatKind {
     /// Repeats a fixed number of times.
     Len {

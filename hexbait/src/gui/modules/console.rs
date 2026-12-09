@@ -1,6 +1,7 @@
 //! Implements the console module.
 
 use egui::{Key, Ui};
+use hexbait_builtin_parsers::BUILTIN_WORLD;
 use hexbait_common::{AbsoluteOffset, Input, Len};
 use hexbait_lang::{
     compile::{CompileResult, compile_repl_statement},
@@ -53,16 +54,24 @@ pub fn show(ui: &mut Ui, state: &mut State, input: &Input) {
         state.console.current_text().clear();
 
         if !query.is_empty() {
-            let (ir, diagnostics) = match compile_repl_statement("console_input", &query) {
-                CompileResult::NoDiagnostics { ir } => (Some(ir), None),
-                CompileResult::WithWarnings { ir, diagnostics } => (Some(ir), Some(diagnostics)),
+            let (ir_and_world, diagnostics) = match compile_repl_statement(
+                &query,
+                &BUILTIN_WORLD,
+                state.parse_state.user_world().cloned(),
+            ) {
+                CompileResult::NoDiagnostics { ir, world } => (Some((ir, world)), None),
+                CompileResult::WithWarnings {
+                    ir,
+                    world,
+                    diagnostics,
+                } => (Some((ir, world)), Some(diagnostics)),
                 CompileResult::Failure { diagnostics } => (None, Some(diagnostics)),
             };
 
-            let result = if let Some(ir) = &ir {
+            let result = if let Some((ir, world)) = &ir_and_world {
                 let view = View::from_input(input.clone());
 
-                Some(eval_repl_statement(ir, state.endianness, view))
+                Some(eval_repl_statement(world, ir, state.endianness, view))
             } else {
                 None
             };

@@ -3,10 +3,10 @@ source: hexbait-lang/tests/analysis.rs
 expression: "struct a {\n\ta b;\n\n\tstruct b {}\n}\n\na b;\n"
 input_file: hexbait-lang/tests/analysis-cases/unknown_named_struct.hbl
 ---
-error: unknown named parse type `b`
+error: could not find file `b`
   ┌─ unknown_named_struct.hbl:7:3
   │
 6 │ 
 7 │ a b;
-  │   ^ unknown named parse type
+  │   ^ unknown file name
 8 │

@@ -1,6 +1,7 @@
 //! Implements the primitives that are used in the parser implementation.
 
 use crate::compile::{
+    FileId,
     diagnostics::Label,
     lexer::{Token, TokenKind},
     parser::Diagnostic,
@@ -86,6 +87,8 @@ pub(crate) struct Parser<'src> {
     src: &'src str,
     /// The tokenized representation of the source.
     tokens: &'src [Token],
+    /// The ID of the file being parsed.
+    file_id: FileId,
     /// The current offset into the token stream.
     pos: usize,
     /// The current parsing events that the parser already produced.
@@ -98,10 +101,11 @@ pub(crate) struct Parser<'src> {
 
 impl<'src> Parser<'src> {
     /// Creates a new parser for the given tokens.
-    pub(crate) fn new(src: &'src str, tokens: &'src [Token]) -> Parser<'src> {
+    pub(crate) fn new(src: &'src str, tokens: &'src [Token], file_id: FileId) -> Parser<'src> {
         let mut parser = Parser {
             src,
             tokens,
+            file_id,
             pos: 0,
             events: Vec::with_capacity(tokens.len() * 2),
             recovery: TokenKindSet::empty(),
@@ -303,7 +307,11 @@ impl<'src> Parser<'src> {
             .tokens
             .get(self.pos)
             .map(|t| t.span)
-            .unwrap_or(Span::from_start_end(self.src.len(), self.src.len()));
+            .unwrap_or(Span::from_start_end(
+                self.src.len(),
+                self.src.len(),
+                self.file_id,
+            ));
 
         let message = match expected.len() {
             0 => unreachable!(),

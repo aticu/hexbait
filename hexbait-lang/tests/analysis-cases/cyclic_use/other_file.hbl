@@ -1,0 +1,3 @@
+struct B {
+	a cyclic_use::A;
+}

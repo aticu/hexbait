@@ -1,0 +1,3 @@
+struct A {
+	b other_file::B;
+}

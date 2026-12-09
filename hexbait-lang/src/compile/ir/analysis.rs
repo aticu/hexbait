@@ -1,18 +1,23 @@
 //! Performs static analysis on the IR to ensure that the input is well formed.
 
+use std::{collections::HashMap, sync::Arc};
+
 use crate::compile::{
-    Diagnostic, Diagnostics, Span,
+    Diagnostic, Diagnostics, FileName, Span,
     diagnostics::Label,
     ir::{
-        LocalStructId, ReplStatement, Struct,
+        ReplStatement, Struct, StructPath,
         analysis::{
             expr::ExtraExprCtx,
-            ty::{StructTy, Ty, TyKind},
+            ty::{Ty, TyKind},
         },
     },
+    world::{CompiledFile, CompiledStruct, FileId, LocalStructId, StructId, World, WorldType},
 };
 
 use super::File;
+
+pub use ty::StructTy;
 
 mod decl;
 mod expr;
@@ -26,30 +31,92 @@ mod ty;
 // TODO: properly check that `_`-prefixed fields don't escape
 // TODO: ensure that scopes, nested structs and endianness interact correctly with each other
 
-/// Checks if the file is well formed.
-pub fn check_file(file: &File, diagnostics: &mut Diagnostics) {
-    let mut struct_states = Vec::from_iter(
-        (0..file.structs.len()).map(|i| StructLoweringState::NotStarted(&file.structs[i])),
-    );
+/// Checks if the files are well formed.
+pub fn check_files(
+    files: Vec<File>,
+    diagnostics: &mut Diagnostics,
+    parent_world: Option<&'static World>,
+) -> World {
+    let mut struct_states = Vec::from_iter(files.into_iter().map(|file| FileLoweringState {
+        name: Some(file.name),
+        content: Some(file.content),
+        structs: Vec::from_iter(file.structs.into_iter().map(|s| StructLoweringState {
+            name: s.name.clone(),
+            is_private: s.is_private(),
+            ir: Some(s),
+            result: StructLoweringResult::NotStarted,
+        })),
+    }));
 
-    let mut ctx = AnalysisCtx::new(diagnostics, &mut struct_states);
+    let mut compiled_files = Vec::new();
+    let mut ctx = AnalysisCtx::new(diagnostics, parent_world, &mut struct_states);
+    for file_num in 0..ctx.struct_states.len() {
+        let file_id = if parent_world.is_some() {
+            FileId::User(file_num as u16)
+        } else {
+            FileId::Builtin(file_num as u16)
+        };
 
-    let mut i = 0;
-    while i < ctx.struct_states.len() {
-        ctx.ensure_lowered(LocalStructId { idx: i });
+        let mut structs = Vec::new();
+        for i in 0..ctx.struct_states[file_num].structs.len() {
+            let Some(ty) = ctx.ensure_lowered(
+                StructId {
+                    file: file_id,
+                    local_id: LocalStructId { idx: i },
+                },
+                None,
+            ) else {
+                continue;
+            };
+            let ty = ty.clone();
 
-        i += 1;
+            structs.push(CompiledStruct::new(
+                ctx.struct_states[file_num].structs[i].ir.take().unwrap(),
+                ty,
+            ));
+        }
+
+        compiled_files.push(CompiledFile::new(
+            ctx.struct_states[file_num].name.take().unwrap(),
+            ctx.struct_states[file_num].content.take().unwrap(),
+            structs,
+        ));
     }
+
+    let ty = match parent_world {
+        Some(world) => WorldType::User {
+            builtin_world: world,
+        },
+        None => WorldType::Builtin,
+    };
+    World::new(ty, compiled_files, ctx.resolved_paths)
 }
 
 /// Checks if a REPL statement is well formed.
-pub fn check_repl_statement(repl_statement: &ReplStatement, diagnostics: &mut Diagnostics) {
-    let mut struct_states = Vec::from_iter(
-        (0..repl_statement.structs.len())
-            .map(|i| StructLoweringState::NotStarted(&repl_statement.structs[i])),
-    );
+pub fn check_repl_statement(
+    repl_statement: &ReplStatement,
+    diagnostics: &mut Diagnostics,
+    builtin_world: &'static World,
+    user_world: Option<Arc<World>>,
+) -> World {
+    let mut struct_states = vec![FileLoweringState {
+        name: None,
+        content: None,
+        structs: Vec::from_iter(repl_statement.structs.iter().cloned().map(|s| {
+            StructLoweringState {
+                name: s.name.clone(),
+                is_private: s.is_private(),
+                ir: Some(s),
+                result: StructLoweringResult::NotStarted,
+            }
+        })),
+    }];
 
-    let mut ctx = AnalysisCtx::new(diagnostics, &mut struct_states);
+    let mut ctx = AnalysisCtx::new(
+        diagnostics,
+        Some(user_world.as_deref().unwrap_or(builtin_world)),
+        &mut struct_states,
+    );
     let env = Env {
         parent: None,
         values: StructTy::empty(),
@@ -58,12 +125,21 @@ pub fn check_repl_statement(repl_statement: &ReplStatement, diagnostics: &mut Di
     };
 
     env.check_expr(&mut ctx, repl_statement.expr(), &ExtraExprCtx::none());
+
+    World::new(
+        WorldType::Repl {
+            builtin_world,
+            user_world: user_world.clone(),
+        },
+        Vec::new(),
+        ctx.resolved_paths,
+    )
 }
 
-/// The different lowering states a struct can be in.
-enum StructLoweringState<'ir> {
-    /// Lowering of the struct was not started.
-    NotStarted(&'ir Struct),
+/// The result of lowering a struct.
+enum StructLoweringResult {
+    /// The lowering of the struct was not yet started.
+    NotStarted,
     /// Lowering was started but is not yet finished.
     Started,
     /// Lowering was finished.
@@ -73,23 +149,52 @@ enum StructLoweringState<'ir> {
     },
 }
 
+/// The state of lowering a single file.
+struct FileLoweringState {
+    /// The name of the file.
+    name: Option<FileName>,
+    /// The content of the file.
+    content: Option<Box<str>>,
+    /// The structs being lowered.
+    structs: Vec<StructLoweringState>,
+}
+
+/// The state of lowering a single struct.
+struct StructLoweringState {
+    /// The name of the struct.
+    name: Option<Box<str>>,
+    /// Whether the struct is private.
+    is_private: bool,
+    /// The IR of the struct.
+    ir: Option<Struct>,
+    /// The result of lowering the struct.
+    result: StructLoweringResult,
+}
+
 /// The analysis context.
 struct AnalysisCtx<'ctx> {
     /// The diagnostics.
     diagnostics: &'ctx mut Diagnostics,
+    /// The parent world that the new world will be built upon.
+    parent_world: Option<&'ctx World>,
     /// The lowering states of all structs.
-    struct_states: &'ctx mut Vec<StructLoweringState<'ctx>>,
+    struct_states: &'ctx mut Vec<FileLoweringState>,
+    /// The resolved paths of structs.
+    resolved_paths: HashMap<StructPath, StructId>,
 }
 
 impl<'ctx> AnalysisCtx<'ctx> {
     /// Creates a new analysis context.
     fn new(
         diagnostics: &'ctx mut Diagnostics,
-        struct_states: &'ctx mut Vec<StructLoweringState<'ctx>>,
+        parent_world: Option<&'ctx World>,
+        struct_states: &'ctx mut Vec<FileLoweringState>,
     ) -> AnalysisCtx<'ctx> {
         AnalysisCtx {
             diagnostics,
+            parent_world,
             struct_states,
+            resolved_paths: HashMap::new(),
         }
     }
 
@@ -98,30 +203,69 @@ impl<'ctx> AnalysisCtx<'ctx> {
         self.diagnostics.add_diagnostic(diagnostic);
     }
 
-    /// Ensures that the struct with the given struct id is lowered.
-    fn ensure_lowered(&mut self, id: LocalStructId) -> &StructTy {
-        let idx = id.idx;
+    /// Ensures that the struct with the given struct ID is lowered.
+    fn ensure_lowered(
+        &mut self,
+        struct_id: StructId,
+        lowering_reason_span: Option<Span>,
+    ) -> Option<&StructTy> {
+        let file_id = if let Some(parent_world) = &self.parent_world
+            && parent_world.can_resolve_file(struct_id.file)
+        {
+            return parent_world.resolve_struct_id(struct_id).map(|s| s.ty());
+        } else {
+            match struct_id.file {
+                FileId::Builtin(idx) => idx as usize,
+                FileId::User(idx) => idx as usize,
+                FileId::Repl => 0,
+            }
+        };
+        let local_id = struct_id.local_id.idx;
 
-        match &self.struct_states[idx] {
-            StructLoweringState::NotStarted(_) => {
-                let StructLoweringState::NotStarted(r#struct) =
-                    std::mem::replace(&mut self.struct_states[idx], StructLoweringState::Started)
-                else {
+        match &self.struct_states[file_id].structs[local_id].result {
+            StructLoweringResult::NotStarted => {
+                let StructLoweringResult::NotStarted = std::mem::replace(
+                    &mut self.struct_states[file_id].structs[local_id].result,
+                    StructLoweringResult::Started,
+                ) else {
                     unreachable!()
                 };
 
                 let mut env = Env::new_for_struct();
-                for content in &r#struct.content {
+                for content in &self.struct_states[file_id].structs[local_id]
+                    .ir
+                    .clone()
+                    .unwrap()
+                    .content
+                {
                     env.check_struct_content(self, content);
                 }
-                self.struct_states[idx] = StructLoweringState::Finished { ty: env.values };
+                self.struct_states[file_id].structs[local_id].result =
+                    StructLoweringResult::Finished { ty: env.values };
             }
-            StructLoweringState::Started => unreachable!(),
-            StructLoweringState::Finished { .. } => (),
+            StructLoweringResult::Started => {
+                let mut diagnostic = Diagnostic::error(
+                    "this struct refers to itself (possibly indirectly)",
+                    Label::new(
+                        "cyclic struct definition",
+                        self.struct_states[file_id].structs[local_id]
+                            .ir
+                            .as_ref()
+                            .unwrap()
+                            .span,
+                    ),
+                );
+                if let Some(span) = lowering_reason_span {
+                    diagnostic.add_label(Label::new("used here", span));
+                }
+                self.add_diagnostic(diagnostic);
+                return None;
+            }
+            StructLoweringResult::Finished { .. } => (),
         }
 
-        match &self.struct_states[idx] {
-            StructLoweringState::Finished { ty } => ty,
+        match &self.struct_states[file_id].structs[local_id].result {
+            StructLoweringResult::Finished { ty } => Some(ty),
             _ => unreachable!(),
         }
     }

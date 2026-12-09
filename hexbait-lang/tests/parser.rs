@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use hexbait_lang::compile::{CompileResult, ast::AstNode as _, compile_file, parser::parse_file};
+use hexbait_lang::compile::{
+    CompileResult, FileId, InputFile, ast::AstNode as _, compile_builtin_world, parser::parse_file,
+};
 
 /// Goes through all parser test cases and snapshots their parse trees.
 #[test]
@@ -25,20 +27,25 @@ fn snapshot_file_parse_tree(path: &Path) {
     let name = path.file_name().unwrap().to_str().unwrap();
     let content = std::fs::read_to_string(path).unwrap();
 
-    let parse = parse_file(&content);
+    let parse = parse_file(&content, FileId::User(0));
 
     let mut result = format!("{:#?}\n--- diagnostics ---\n", parse.ast.syntax());
 
     // use the diagnostics of later stages too
-    let diagnostics = match compile_file(name, &content) {
-        CompileResult::NoDiagnostics { ir: _ } => None,
-        CompileResult::WithWarnings { ir: _, diagnostics }
-        | CompileResult::Failure { diagnostics } => Some(diagnostics),
-    };
+    let diagnostics =
+        match compile_builtin_world(&[InputFile::from_name_and_content(name, &content)]) {
+            CompileResult::NoDiagnostics { ir: _, world: _ } => None,
+            CompileResult::WithWarnings {
+                ir: _,
+                world: _,
+                diagnostics,
+            }
+            | CompileResult::Failure { diagnostics } => Some(diagnostics),
+        };
 
     if let Some(diagnostics) = diagnostics {
         for diagnostic in &diagnostics {
-            result.push_str(&diagnostic.emit_to_str(name, &content).unwrap());
+            result.push_str(&diagnostic.emit_to_str(&diagnostics).unwrap());
             result.push('\n');
         }
     } else {

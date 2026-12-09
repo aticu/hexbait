@@ -8,13 +8,14 @@ use std::{
 use crate::{
     Int,
     compile::{
-        Diagnostic, Diagnostics,
+        Diagnostic, Diagnostics, FileName,
         ast::{self, AstNode as _},
         diagnostics::Label,
         ir::{
-            Block, ConcatArg, DeclarationKind, EnumInfo, EnumVariant, EnumVariantKind, FlagsInfo,
-            IfBlock, IfChain, LocalStructId, NamedStructRef, ParseTypeKind, Repetition,
-            ReplStatement, Scope, ScopeKind, Struct, StructContentKind, StructRef, StructRefPart,
+            Block, ConcatArg, DeclarationKind, EnumInfo, EnumVariant, EnumVariantKind, FileId,
+            FlagsInfo, IfBlock, IfChain, LocalStructId, NamedStructRef, ParseTypeKind, Repetition,
+            ReplStatement, Scope, ScopeKind, Struct, StructContentKind, StructId, StructPath,
+            StructRef, StructRefPart,
         },
         lexer::TokenKind,
         span::Span,
@@ -37,19 +38,30 @@ macro_rules! parser_unreachable {
 }
 
 /// Lowers the given file AST to IR.
-pub fn lower_file(file: ast::File, diagnostics: &mut Diagnostics) -> File {
+pub fn lower_file(
+    file: ast::File,
+    diagnostics: &mut Diagnostics,
+    file_id: FileId,
+    content: Box<str>,
+    name: FileName,
+) -> File {
     let mut structs = vec![None];
-    let mut ctx = LoweringCtx::new(diagnostics, &mut structs);
+    let mut ctx = LoweringCtx::new(diagnostics, &mut structs, file_id);
     let mut out = Vec::new();
 
     ctx.reserve_names(file.struct_content());
     for content in file.struct_content() {
-        if let Some(struct_content) = ctx.lower_struct_content(content) {
+        if let Some(struct_content) = ctx.lower_struct_content(content, true) {
             out.push(struct_content);
         }
     }
 
-    structs[0] = Some(Struct { content: out });
+    structs[0] = Some(Struct {
+        span: file.span(file_id),
+        name: None,
+        content: out,
+        is_at_file_root: true,
+    });
 
     File {
         structs: structs
@@ -59,6 +71,8 @@ pub fn lower_file(file: ast::File, diagnostics: &mut Diagnostics) -> File {
                 None => parser_unreachable!(),
             })
             .collect(),
+        content,
+        name,
     }
 }
 
@@ -66,16 +80,17 @@ pub fn lower_file(file: ast::File, diagnostics: &mut Diagnostics) -> File {
 pub fn lower_repl_statement(
     repl_statement: ast::ReplStatement,
     diagnostics: &mut Diagnostics,
+    file_id: FileId,
 ) -> ReplStatement {
     let mut structs = Vec::new();
-    let mut ctx = LoweringCtx::new(diagnostics, &mut structs);
+    let mut ctx = LoweringCtx::new(diagnostics, &mut structs, file_id);
 
     let expr = repl_statement
         .expr()
         .map(|expr| ctx.lower_expr(expr))
         .unwrap_or(Expr {
             kind: ExprKind::Error,
-            span: repl_statement.span(),
+            span: repl_statement.span(file_id),
         });
 
     ReplStatement {
@@ -100,6 +115,8 @@ struct LoweringCtx<'ctx> {
     structs: &'ctx mut Vec<Option<Struct>>,
     /// The names of structs defined in the current scope.
     names: Vec<HashMap<Symbol, (LocalStructId, Span)>>,
+    /// The ID of this file.
+    file_id: FileId,
 }
 
 /// Accesses a required field in the given value.
@@ -113,7 +130,7 @@ macro_rules! required_field {
                 assert!(
                     $this
                         .diagnostics
-                        .contains_error_in(missing_part_error_span($value.syntax())),
+                        .contains_error_in(missing_part_error_span($value.syntax(), $this.file_id)),
                     "required field not present, but there are no errors"
                 );
                 return $err_ty;
@@ -127,7 +144,7 @@ macro_rules! required_field {
 /// The parser attaches errors about missing tokens to the next token, which lies outside of
 /// `node` (especially if `node` is empty), so the span is extended up to the end of the next
 /// non-trivia token.
-fn missing_part_error_span(node: &SyntaxNode) -> Span {
+fn missing_part_error_span(node: &SyntaxNode, file_id: FileId) -> Span {
     let range = node.text_range();
     let root = node.ancestors().last().unwrap_or_else(|| node.clone());
     let mut next = root.token_at_offset(range.end()).right_biased();
@@ -140,7 +157,7 @@ fn missing_part_error_span(node: &SyntaxNode) -> Span {
         .map(|token| token.text_range().end())
         .unwrap_or(root.text_range().end());
 
-    Span::from(rowan::TextRange::new(range.start(), end))
+    Span::from((rowan::TextRange::new(range.start(), end), file_id))
 }
 
 impl LoweringCtx<'_> {
@@ -148,11 +165,13 @@ impl LoweringCtx<'_> {
     fn new<'ctx>(
         diagnostics: &'ctx mut Diagnostics,
         structs: &'ctx mut Vec<Option<Struct>>,
+        file_id: FileId,
     ) -> LoweringCtx<'ctx> {
         LoweringCtx {
             diagnostics,
             structs,
             names: vec![HashMap::new()],
+            file_id,
         }
     }
 
@@ -207,7 +226,7 @@ impl LoweringCtx<'_> {
     fn reserve_names(&mut self, contents: impl Iterator<Item = ast::StructContent>) {
         for content in contents {
             if let ast::StructContent::Struct(named_struct) = content {
-                let span = named_struct.span();
+                let span = named_struct.span(self.file_id);
                 let Some(name) = named_struct.name() else {
                     continue;
                 };
@@ -222,8 +241,9 @@ impl LoweringCtx<'_> {
     fn lower_struct_content(
         &mut self,
         struct_content: ast::StructContent,
+        is_at_file_root: bool,
     ) -> Option<StructContent> {
-        let span = struct_content.span();
+        let span = struct_content.span(self.file_id);
         let kind = match struct_content {
             ast::StructContent::Declaration(declaration) => self
                 .lower_declaration(declaration)
@@ -232,7 +252,7 @@ impl LoweringCtx<'_> {
                 .lower_struct_field(struct_field)
                 .map(StructContentKind::Field),
             ast::StructContent::Struct(named_struct) => {
-                let name = Spanned::<Symbol>::from(named_struct.name()?);
+                let name = Spanned::<Symbol>::from((named_struct.name()?, self.file_id));
                 if let Some(suffix) = name.inner.as_str().strip_prefix(['u', 'i'])
                     && suffix.parse::<u32>().is_ok()
                 {
@@ -256,7 +276,12 @@ impl LoweringCtx<'_> {
                     Vec::new()
                 };
 
-                self.structs[idx] = Some(Struct { content });
+                self.structs[idx] = Some(Struct {
+                    span: named_struct.span(self.file_id),
+                    name: Some(name.inner.as_str().into()),
+                    content,
+                    is_at_file_root,
+                });
 
                 return None;
             }
@@ -282,9 +307,9 @@ impl LoweringCtx<'_> {
             Block {
                 content: block
                     .struct_content()
-                    .filter_map(|content| this.lower_struct_content(content))
+                    .filter_map(|content| this.lower_struct_content(content, false))
                     .collect(),
-                span: block.span(),
+                span: block.span(this.file_id),
             }
         })
     }
@@ -296,7 +321,10 @@ impl LoweringCtx<'_> {
             .map(|expected| self.lower_expr(expected));
 
         Some(StructField {
-            name: Spanned::<Symbol>::from(required_field!(struct_field => name ? self => None)),
+            name: Spanned::<Symbol>::from((
+                required_field!(struct_field => name ? self => None),
+                self.file_id,
+            )),
             ty: self.lower_parse_type(
                 required_field!(struct_field => parse_type ? self => None),
                 &expected,
@@ -311,7 +339,7 @@ impl LoweringCtx<'_> {
         parse_type: ast::ParseType,
         expected: &Option<Expr>,
     ) -> ParseType {
-        let span = parse_type.span();
+        let span = parse_type.span(self.file_id);
         let kind = self.lower_parse_type_kind(parse_type, expected);
 
         ParseType { kind, span }
@@ -336,19 +364,25 @@ impl LoweringCtx<'_> {
                         signed: name.starts_with("i"),
                     }
                 } else {
-                    let name = Spanned::<Symbol>::from(name_token);
-                    let Some(id) = self.resolve_name(&name.inner) else {
-                        self.add_diagnostic(Diagnostic::error(
-                            format!("unknown named parse type `{}`", name.inner.as_str()),
-                            Label::new("unknown named parse type", name.span)
-                        ));
-                        return ParseTypeKind::Error
-                    };
-
-                    ParseTypeKind::Named {
-                        struct_ref: NamedStructRef::Local(id),
+                    let name = Spanned::<Symbol>::from((name_token, self.file_id));
+                    if let Some(id) = self.resolve_name(&name.inner) {
+                        ParseTypeKind::Named {
+                            struct_ref: NamedStructRef::ById { struct_id: StructId { file: self.file_id, local_id: id }, span: name.span },
+                        }
+                    } else {
+                        ParseTypeKind::Named {
+                            struct_ref: NamedStructRef::ByPath { span: name.span, path: StructPath { components: vec![name.inner] } } }
                     }
+
                 }
+            }
+            ast::ParseType::PathParseType(path_parse_type) => {
+                let mut components = Vec::new();
+                for component in path_parse_type.path_parse_type_component() {
+                    let name = required_field!(component => name ? self => ParseTypeKind::Error);
+                    components.push(name.into());
+                }
+                ParseTypeKind::Named { struct_ref: NamedStructRef::ByPath { span: path_parse_type.span(self.file_id), path: StructPath { components } } }
             }
             ast::ParseType::DynamicSizeIntParseType(dynamic_int_parse_type) => {
                 ParseTypeKind::DynamicInteger {
@@ -440,7 +474,7 @@ impl LoweringCtx<'_> {
 
                 let mut variants = Vec::new();
                 for arm in enum_parse_type.enum_parse_type_arm() {
-                    let name = Spanned::<Symbol>::from(required_field!(arm => name ? self => ParseTypeKind::Error));
+                    let name = Spanned::<Symbol>::from((required_field!(arm => name ? self => ParseTypeKind::Error), self.file_id));
                     let start = self.lower_expr(required_field!(arm => start ? self => ParseTypeKind::Error));
                     let end = arm.end().map(|end| self.lower_expr(end));
 
@@ -454,9 +488,18 @@ impl LoweringCtx<'_> {
                             let Some(end) = self.extract_int_lit(end) else {
                                 return ParseTypeKind::Error;
                             };
-                            Spanned { inner: EnumVariantKind::Range { start, end }, span: start_span.join(end_span) }
+                            Spanned {
+                                inner: EnumVariantKind::Range {
+                                    start,
+                                    end
+                                },
+                                span: start_span.join(end_span)
+                            }
                         }
-                        None => Spanned { inner: EnumVariantKind::SingleValue(start), span: start_span },
+                        None => Spanned {
+                            inner: EnumVariantKind::SingleValue(start),
+                            span: start_span
+                        },
                     };
 
                     variants.push(EnumVariant {
@@ -474,7 +517,7 @@ impl LoweringCtx<'_> {
 
                 let mut flags = BTreeMap::new();
                 for arm in flags_parse_type.flags_parse_type_arm() {
-                    let name = Spanned::<Symbol>::from(required_field!(arm => name ? self => ParseTypeKind::Error));
+                    let name = Spanned::<Symbol>::from((required_field!(arm => name ? self => ParseTypeKind::Error), self.file_id));
 
                     let value = match required_field!(arm => kind ? self => ParseTypeKind::Error) {
                         ast::FlagsParseTypeArmKind::FlagsParseTypeRawArm(raw_arm) => {
@@ -486,7 +529,7 @@ impl LoweringCtx<'_> {
                             let Ok(lit) = u128::try_from(lit) else {
                                 self.add_diagnostic(Diagnostic::error(
                                     "expected flag value to fit into an unsigned 128-bit integer",
-                                    Label::new("flag value out of range", raw_arm.span())
+                                    Label::new("flag value out of range", raw_arm.span(self.file_id))
                                 ));
                                 return ParseTypeKind::Error;
                             };
@@ -495,7 +538,7 @@ impl LoweringCtx<'_> {
                             if bits_set != 1 {
                                 self.add_diagnostic(Diagnostic::error(
                                     "expected exactly one bit to be set in flags value",
-                                    Label::new(format!("{bits_set} bits set in flags value"), raw_arm.span())
+                                    Label::new(format!("{bits_set} bits set in flags value"), raw_arm.span(self.file_id))
                                 ));
                                 return ParseTypeKind::Error;
                             }
@@ -516,7 +559,7 @@ impl LoweringCtx<'_> {
                                 _ => {
                                     self.add_diagnostic(Diagnostic::error(
                                         "expected bit to be between 0 and 127",
-                                        Label::new("flag value out of range", bit_arm.span())
+                                        Label::new("flag value out of range", bit_arm.span(self.file_id))
                                     ));
                                     return ParseTypeKind::Error;
                                 }
@@ -530,7 +573,7 @@ impl LoweringCtx<'_> {
                         self.add_diagnostic(
                             Diagnostic::error(
                                 format!("flag name {} already used", name.inner.as_str()),
-                                Label::new("flag name defined multiple times", arm.span())
+                                Label::new("flag name defined multiple times", arm.span(self.file_id))
                             )
                             .with_label(Label::new("previous definition here", old_name.span))
                         );
@@ -540,7 +583,7 @@ impl LoweringCtx<'_> {
                         self.add_diagnostic(
                             Diagnostic::error(
                                 format!("flag value {value} already used"),
-                                Label::new("flag value defined multiple times", arm.span())
+                                Label::new("flag value defined multiple times", arm.span(self.file_id))
                             )
                             .with_label(Label::new("previous definition here", old_name.span))
                         );
@@ -554,7 +597,7 @@ impl LoweringCtx<'_> {
 
     /// Lowers the given AST repetition to IR.
     fn lower_repetition(&mut self, repetition: ast::RepeatDecl) -> Repetition {
-        let span = repetition.span();
+        let span = repetition.span(self.file_id);
         Repetition {
             kind: match repetition {
                 ast::RepeatDecl::RepeatLenDecl(repeat_len_decl) => RepeatKind::Len {
@@ -574,7 +617,7 @@ impl LoweringCtx<'_> {
 
     /// Lowers the given AST expression to IR.
     fn lower_expr(&mut self, expr: ast::Expr) -> Expr {
-        let span = expr.span();
+        let span = expr.span(self.file_id);
         let kind = self.lower_expr_kind(expr);
 
         Expr { kind, span }
@@ -593,14 +636,14 @@ impl LoweringCtx<'_> {
                     "parent" => {
                         self.add_diagnostic(Diagnostic::error(
                             "metavariable `$parent` cannot only be used in a field access",
-                            Label::new("invalid use of `$parent`", metavar.span()),
+                            Label::new("invalid use of `$parent`", metavar.span(self.file_id)),
                         ));
                         ExprKind::Error
                     }
                     var => {
                         self.add_diagnostic(Diagnostic::error(
                             format!("metavariable `${var}` is unknown"),
-                            Label::new("unknown metavariable", metavar.span()),
+                            Label::new("unknown metavariable", metavar.span(self.file_id)),
                         ));
                         ExprKind::Error
                     }
@@ -628,7 +671,7 @@ impl LoweringCtx<'_> {
                             if let Err((msg, _)) = str_lit_content_to_bytes(content, &mut out) {
                                 self.add_diagnostic(Diagnostic::error(
                                     "could not lower byte literal",
-                                    Label::new(msg, Span::from(part.text_range())),
+                                    Label::new(msg, Span::from((part.text_range(), self.file_id))),
                                 ));
                                 return ExprKind::Error;
                             }
@@ -637,7 +680,7 @@ impl LoweringCtx<'_> {
                         | TokenKind::DecimalIntegerLiteral
                         | TokenKind::Identifier => {
                             let text = part.text();
-                            let span = Span::from(part.text_range());
+                            let span = Span::from((part.text_range(), self.file_id));
                             if text.len() != 2 {
                                 self.add_diagnostic(Diagnostic::error(
                                     "expected hex byte liteal to be of length two",
@@ -730,7 +773,7 @@ impl LoweringCtx<'_> {
                 if let Err((msg, _)) = str_lit_content_to_bytes(content, &mut bytes) {
                     self.add_diagnostic(Diagnostic::error(
                         "could not parse string literal",
-                        Label::new(msg, atom.span()),
+                        Label::new(msg, atom.span(self.file_id)),
                     ));
                     return ExprKind::Error;
                 }
@@ -743,7 +786,7 @@ impl LoweringCtx<'_> {
                 self.add_diagnostic(
                     Diagnostic::error(
                         "bare variables are reserved syntax",
-                        Label::new("bare variables are unsupported", atom.span()),
+                        Label::new("bare variables are unsupported", atom.span(self.file_id)),
                     )
                     .with_help("try adding a leading `.`"),
                 );
@@ -818,7 +861,7 @@ impl LoweringCtx<'_> {
                 None => return Some(()),
             };
 
-            let span = expr.span();
+            let span = expr.span(lowering_ctx.file_id);
             let mut err = || {
                 lowering_ctx.add_diagnostic(Diagnostic::error(
                     "expected `$parent`, `$last` or another field access expression here",
@@ -852,13 +895,16 @@ impl LoweringCtx<'_> {
                     lower_struct_ref(lowering_ctx, parts, field_access.expr())?;
                     let field_raw =
                         required_field!(field_access => field_name ? lowering_ctx => None);
-                    let span = field_raw.span();
+                    let span = field_raw.span(lowering_ctx.file_id);
                     let field = lowering_ctx.lower_field_name(field_raw)?;
                     if parts.is_empty() && !matches!(field, StructRefPart::Named(..)) {
                         lowering_ctx.add_diagnostic(
                             Diagnostic::error(
                                 "only sibling field accesses are allowed after the initial `.`",
-                                Label::new("illegal field access", field_access.span()),
+                                Label::new(
+                                    "illegal field access",
+                                    field_access.span(lowering_ctx.file_id),
+                                ),
                             )
                             .with_help("remove the leading `.`"),
                         );
@@ -881,7 +927,7 @@ impl LoweringCtx<'_> {
         };
 
         let field_raw = required_field!(field_access => field_name ? self => ExprKind::Error);
-        let field_span = field_raw.span();
+        let field_span = field_raw.span(self.file_id);
         let Some(field) = self.lower_field_name(field_raw) else {
             return ExprKind::Error;
         };
@@ -915,7 +961,7 @@ impl LoweringCtx<'_> {
                 } else {
                     self.add_diagnostic(Diagnostic::error(
                         format!("`${}` cannot be used as a field", name.text()),
-                        Label::new("invalid field", meta_field.span()),
+                        Label::new("invalid field", meta_field.span(self.file_id)),
                     ));
                     None
                 }
@@ -993,7 +1039,10 @@ impl LoweringCtx<'_> {
             _ => {
                 self.add_diagnostic(Diagnostic::error(
                     "expected `big` or `little`",
-                    Label::new("unexpected endianness value", endianness_declaration.span()),
+                    Label::new(
+                        "unexpected endianness value",
+                        endianness_declaration.span(self.file_id),
+                    ),
                 ));
                 return None;
             }
@@ -1001,7 +1050,7 @@ impl LoweringCtx<'_> {
 
         Some(Declaration {
             kind: DeclarationKind::Endianness(endianness),
-            span: endianness_declaration.span(),
+            span: endianness_declaration.span(self.file_id),
         })
     }
 
@@ -1014,7 +1063,7 @@ impl LoweringCtx<'_> {
             kind: DeclarationKind::Align(
                 self.lower_expr(required_field!(align_declaration => amount ? self => None)),
             ),
-            span: align_declaration.span(),
+            span: align_declaration.span(self.file_id),
         })
     }
 
@@ -1027,7 +1076,7 @@ impl LoweringCtx<'_> {
             kind: DeclarationKind::SeekBy(
                 self.lower_expr(required_field!(seek_by => amount ? self => None)),
             ),
-            span: seek_by.span(),
+            span: seek_by.span(self.file_id),
         })
     }
 
@@ -1040,7 +1089,7 @@ impl LoweringCtx<'_> {
             kind: DeclarationKind::SeekTo(
                 self.lower_expr(required_field!(seek_to => amount ? self => None)),
             ),
-            span: seek_to.span(),
+            span: seek_to.span(self.file_id),
         })
     }
 
@@ -1107,7 +1156,7 @@ impl LoweringCtx<'_> {
                 condition: self.lower_expr(required_field!(assert => expr ? self => None)),
                 message: assert.message().map(|expr| self.lower_expr(expr)),
             },
-            span: assert.span(),
+            span: assert.span(self.file_id),
         })
     }
 
@@ -1121,7 +1170,7 @@ impl LoweringCtx<'_> {
                 condition: self.lower_expr(required_field!(warn_if => expr ? self => None)),
                 message: warn_if.message().map(|expr| self.lower_expr(expr)),
             },
-            span: warn_if.span(),
+            span: warn_if.span(self.file_id),
         })
     }
 
@@ -1134,14 +1183,17 @@ impl LoweringCtx<'_> {
             kind: DeclarationKind::Recover {
                 at: self.lower_expr(required_field!(recovery => expr ? self => None)),
             },
-            span: recovery.span(),
+            span: recovery.span(self.file_id),
         })
     }
 
     /// Lowers the given AST `let` statement to IR.
     fn lower_let_statement(&mut self, let_statement: ast::LetStatement) -> Option<LetStatement> {
         Some(LetStatement {
-            name: Spanned::<Symbol>::from(required_field!(let_statement => name ? self => None)),
+            name: Spanned::<Symbol>::from((
+                required_field!(let_statement => name ? self => None),
+                self.file_id,
+            )),
             expr: self.lower_expr(required_field!(let_statement => expr ? self => None)),
         })
     }

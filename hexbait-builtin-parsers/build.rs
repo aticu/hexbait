@@ -3,7 +3,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut out = String::new();
 
-    out.push_str("const BUILT_IN_DEFINITIONS_RAW: [(&str, &str); NUM_BUILTIN_DEFINITIONS] = [\n");
+    out.push_str(
+        "const BUILT_IN_DEFINITIONS_RAW: [InputFile<'static>; NUM_BUILTIN_DEFINITIONS] = [\n",
+    );
 
     let mut count = 0;
     for entry in std::fs::read_dir("../format_descriptions")? {
@@ -14,7 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into_string()
             .expect("built in format description with non utf8 name");
 
-        out.push_str(&format!("    ({name:?}, {content:?}),\n"));
+        out.push_str(&format!(
+            "    InputFile::from_name_and_content({name:?}, {content:?}),\n"
+        ));
         count += 1;
     }
 

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use range_set_blaze::RangeMapBlaze;
 
 use crate::compile::{
-    Diagnostic, Span,
+    Diagnostic, FileId, Span, StructId,
     diagnostics::Label,
     ir::{
         BinOp, EnumInfo, EnumVariantKind, Expr, ExprKind, FlagsInfo, Lit, NamedStructRef,
@@ -16,6 +16,7 @@ use crate::compile::{
             ty::{Ty, TyKind},
         },
     },
+    world::{LocalStructId, ResolvePathErr},
 };
 
 impl Env<'_> {
@@ -64,13 +65,169 @@ impl Env<'_> {
 
     /// Checks the given named parse type.
     fn check_named_parse_ty(&self, ctx: &mut AnalysisCtx, name: &NamedStructRef) -> TyKind {
-        match name {
-            NamedStructRef::Local(local_struct_id) => {
-                let struct_ty = ctx.ensure_lowered(*local_struct_id);
-                TyKind::Struct {
-                    struct_ty: struct_ty.clone(),
+        let (struct_id, span) = match name {
+            NamedStructRef::ById { span, struct_id } => (*struct_id, *span),
+            NamedStructRef::ByPath { span, path } => {
+                enum Disambiguator {
+                    None,
+                    Builtin,
+                    User,
                 }
+                let (disambiguator, components) = if path.components[0].as_str() == "builtin" {
+                    (Disambiguator::Builtin, &path.components[1..])
+                } else if path.components[0].as_str() == "user" {
+                    (Disambiguator::User, &path.components[1..])
+                } else {
+                    (Disambiguator::None, &path.components[..])
+                };
+
+                if !(1..=2).contains(&components.len()) {
+                    ctx.add_diagnostic(
+                        Diagnostic::error(
+                            "only paths of the form `disambiguator::namespace::struct`, `disambiguator::struct`, `namespace::struct` and `struct` are supported",
+                            Label::new("invalid path", *span)
+                        )
+                        .with_help("valid disambiguators are `builtin` and `user`")
+                    );
+                    return TyKind::Error;
+                }
+
+                let mut was_ambiguous = false;
+                let mut found_private = false;
+                let struct_id = 'id: {
+                    let world_struct_id = if let Some(world) = &ctx.parent_world {
+                        match world.resolve_path(&path.components) {
+                            // the struct is already ambiguous, no need to continue
+                            Ok((struct_id, true)) => {
+                                was_ambiguous = true;
+                                break 'id struct_id;
+                            }
+                            Ok((struct_id, false)) => match disambiguator {
+                                // we still need to resolve locally to see if it's ambiguous
+                                Disambiguator::None => Some(struct_id),
+                                // we prefer the builtin anyway, so no need to resolve locally
+                                Disambiguator::Builtin => break 'id struct_id,
+                                // we prefer the user anyway, so ignore the builtin
+                                Disambiguator::User => None,
+                            },
+                            Err(ResolvePathErr::FileOrStructNotFound) => match disambiguator {
+                                Disambiguator::None | Disambiguator::User => None,
+                                Disambiguator::Builtin => {
+                                    ctx.add_diagnostic(Diagnostic::error(
+                                        "could not find named struct",
+                                        Label::new("unresolvable struct name", *span),
+                                    ));
+                                    return TyKind::Error;
+                                }
+                            },
+                            // we found a struct, but we pretend we didn't, because it's private
+                            Err(ResolvePathErr::PrivateStruct) => {
+                                found_private = true;
+                                None
+                            }
+                            // fall through to resolve in the currently compiled world
+                            Err(ResolvePathErr::NotSupportedByWorld) => None,
+                        }
+                    } else {
+                        None
+                    };
+
+                    let file_name = components[0].as_str();
+                    let Some(file_num) = ctx.struct_states.iter().position(|file| {
+                        file.name.as_ref().map(|name| name.semantic_name()) == Some(file_name)
+                    }) else {
+                        if let Some(struct_id) = world_struct_id {
+                            break 'id struct_id;
+                        }
+
+                        ctx.add_diagnostic(Diagnostic::error(
+                            format!("could not find file `{file_name}`"),
+                            Label::new("unknown file name", *span),
+                        ));
+                        return TyKind::Error;
+                    };
+
+                    let file_id = if ctx.parent_world.is_some() {
+                        FileId::User(file_num as u16)
+                    } else {
+                        FileId::Builtin(file_num as u16)
+                    };
+
+                    let struct_name = components.get(1).map(|name| name.as_str());
+
+                    let local_id = if let Some(struct_name) = struct_name {
+                        let Some(idx) = ctx.struct_states[file_num].structs.iter().position(|s| {
+                            s.name.as_deref().is_some_and(|name| name == struct_name)
+                        }) else {
+                            if let Some(struct_id) = world_struct_id {
+                                break 'id struct_id;
+                            }
+
+                            let mut diagnostic = Diagnostic::error(
+                                format!("could not find struct `{struct_name}`"),
+                                Label::new("unknown struct name", *span),
+                            );
+                            if found_private {
+                                diagnostic
+                                    .add_help("a struct definition was found, but it was private");
+                            }
+                            ctx.add_diagnostic(diagnostic);
+                            return TyKind::Error;
+                        };
+
+                        LocalStructId { idx }
+                    } else {
+                        LocalStructId { idx: 0 }
+                    };
+
+                    if ctx.struct_states[file_num].structs[local_id.idx].is_private {
+                        if let Some(world_struct_id) = world_struct_id {
+                            // if the local one is private, prefer the world resolution
+                            break 'id world_struct_id;
+                        }
+
+                        ctx.add_diagnostic(
+                            Diagnostic::error(
+                                format!("could not find struct `{}`", struct_name.unwrap()),
+                                Label::new("unknown struct name", *span),
+                            )
+                            .with_help("a struct definition was found, but it was private"),
+                        );
+                        return TyKind::Error;
+                    }
+
+                    // if we already resolved this, the parent world must be the builtin world, so we prefer the local resolution, but mark it as ambiguous
+                    if world_struct_id.is_some() {
+                        was_ambiguous = true;
+                    }
+
+                    StructId {
+                        file: file_id,
+                        local_id,
+                    }
+                };
+
+                if was_ambiguous {
+                    ctx.add_diagnostic(
+                        Diagnostic::warning(
+                            "multiple resolutions are possible for this path, defaulting to the user definition",
+                            Label::new("ambiguous struct reference", *span)
+                        )
+                        .with_help("to disambiguate and silence this warning add a `user::` or `builtin::` prefix")
+                    );
+                }
+
+                ctx.resolved_paths.insert(path.clone(), struct_id);
+
+                (struct_id, *span)
             }
+        };
+
+        let Some(struct_ty) = ctx.ensure_lowered(struct_id, Some(span)) else {
+            return TyKind::Error;
+        };
+        TyKind::Struct {
+            struct_ty: struct_ty.clone(),
         }
     }
 

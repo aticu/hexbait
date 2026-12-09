@@ -1,14 +1,12 @@
 //! Implements showing of a parsed value.
 
 use egui::{FontId, Layout, Response, RichText, ScrollArea, TextStyle, Ui, UiBuilder};
+use hexbait_builtin_parsers::BUILTIN_WORLD;
 use hexbait_common::{AbsoluteOffset, Input, Len, RelativeOffset};
 use hexbait_lang::{
-    compile::{
-        CompileResult, compile_file,
-        ir::{
-            Symbol,
-            path::{Path, PathComponent},
-        },
+    compile::ir::{
+        Symbol,
+        path::{Path, PathComponent},
     },
     eval::{
         Diagnostic, DiagnosticId, DiagnosticLevel, ParseResult, StructContent, Value, ValueKind,
@@ -30,21 +28,15 @@ pub fn show(ui: &mut Ui, state: &mut State, input: &Input) {
         egui::ComboBox::new("parse_type", "")
             .selected_text(state.parse_state.parse_type.as_str())
             .show_ui(ui, |ui| {
+                let arc_world = state.parse_state.user_world().cloned();
+                let world = arc_world.as_deref().unwrap_or(&*BUILTIN_WORLD);
                 ui.selectable_value(
                     &mut state.parse_state.parse_type,
                     ParseType::None,
                     ParseType::None.as_str(),
                 );
-                for path in &state.parse_state.custom_parsers {
-                    let value = ParseType::Custom(path.clone());
-                    ui.selectable_value(
-                        &mut state.parse_state.parse_type,
-                        value.clone(),
-                        value.as_str(),
-                    );
-                }
-                for description in state.parse_state.built_in_format_descriptions.keys() {
-                    let value = ParseType::Builtin(description);
+                for description in world.struct_names() {
+                    let value = ParseType::Builtin(description.into());
                     ui.selectable_value(
                         &mut state.parse_state.parse_type,
                         value.clone(),
@@ -80,62 +72,36 @@ pub fn show(ui: &mut Ui, state: &mut State, input: &Input) {
             .rearrange_bars_for_point(0, state.parse_state.parse_offset);
     }
 
-    let ir;
-    let parse_type = 'parse_type: {
-        match &state.parse_state.parse_type {
-            ParseType::None => None,
-            ParseType::Builtin(builtin) => {
-                state.parse_state.built_in_format_descriptions.get(builtin)
-            }
-            ParseType::Custom(path) => {
-                let source_name = path.display().to_string();
-                let Ok(content) = std::fs::read_to_string(path) else {
-                    break 'parse_type None;
-                };
-                match compile_file(&source_name, &content) {
-                    CompileResult::NoDiagnostics { ir: compiled_ir } => {
-                        ir = compiled_ir;
-                    }
-                    CompileResult::WithWarnings {
-                        ir: compiled_ir,
-                        diagnostics,
-                    } => {
-                        ir = compiled_ir;
-                        emit_diagnostics(ui, &diagnostics);
-                    }
-                    CompileResult::Failure { diagnostics } => {
-                        emit_diagnostics(ui, &diagnostics);
-                        break 'parse_type None;
-                    }
-                }
-
-                Some(&ir)
-            }
-        }
-    };
-
-    let Some(parse_type) = parse_type else { return };
+    let world = state
+        .parse_state
+        .user_world()
+        .map(|world| &**world)
+        .unwrap_or(&*BUILTIN_WORLD);
 
     let view = View::from_input(input.clone());
     let view =
         view.subview(state.parse_state.parse_offset.to_relative()..view.len().as_relative_offset());
-    let result = hexbait_lang::eval::eval_struct(
-        parse_type,
-        parse_type.main_struct_id(),
-        view,
-        RelativeOffset::ZERO,
-    );
+    let result = world
+        .struct_with_name(&state.parse_state.parse_type.as_str())
+        .map(|struct_id| {
+            hexbait_lang::eval::eval_struct(world, struct_id, view, RelativeOffset::ZERO)
+        });
 
     ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            show_value(
-                ui,
-                &state.settings,
-                &mut state.scroll_state,
-                &mut state.marked_locations,
-                &result,
-            )
+            if let Some(diagnostics) = state.parse_state.user_diagnostics() {
+                emit_diagnostics(ui, diagnostics);
+            }
+            if let Some(result) = result {
+                show_value(
+                    ui,
+                    &state.settings,
+                    &mut state.scroll_state,
+                    &mut state.marked_locations,
+                    &result,
+                )
+            }
         });
 }
 

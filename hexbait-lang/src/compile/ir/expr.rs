@@ -7,7 +7,7 @@ use crate::{Int, compile::Span};
 use super::{ParseType, Spanned, Symbol};
 
 /// A literal expression.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Lit {
     /// An integer literal.
     Int(Int),
@@ -20,7 +20,7 @@ pub enum Lit {
 }
 
 /// A unary operator.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum UnOp {
     /// The negation operator: `-`.
     Neg,
@@ -33,7 +33,7 @@ pub enum UnOp {
 }
 
 /// A binary operator.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BinOp {
     /// The addition operator: `+`.
     Add,
@@ -100,7 +100,7 @@ impl fmt::Display for BinOp {
 }
 
 /// An expression.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Expr {
     /// The kind of the expression.
     pub kind: ExprKind,
@@ -109,7 +109,7 @@ pub struct Expr {
 }
 
 /// The different kinds of expressions.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ExprKind {
     /// A literal expression.
     Lit(Lit),
@@ -159,7 +159,7 @@ pub enum ExprKind {
 }
 
 /// An argument to a `concat` expression.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum ConcatArg {
     /// The concatenation works directly on the given `bytes` expression.
     Direct(Expr),
@@ -168,7 +168,7 @@ pub enum ConcatArg {
 }
 
 /// A single part of a `struct` reference path.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StructRefPart {
     /// Refers to the semi-parsed parent `struct`.
     Parent,
@@ -179,7 +179,7 @@ pub enum StructRefPart {
 }
 
 /// A reference to a parsed or semi-parsed `struct`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct StructRef {
     /// The parts of this struct reference.
     pub parts: Vec<Spanned<StructRefPart>>,

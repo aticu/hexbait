@@ -1,0 +1,3 @@
+a other_file::_private;
+b other_file::inner;
+c other_file::public;

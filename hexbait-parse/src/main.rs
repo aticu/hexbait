@@ -10,10 +10,10 @@ use std::{
 };
 
 use clap::Parser;
-use hexbait_builtin_parsers::built_in_format_descriptions;
+use hexbait_builtin_parsers::BUILTIN_WORLD;
 use hexbait_common::{Input, RelativeOffset};
 use hexbait_lang::{
-    compile::{CompileResult, compile_file},
+    compile::{CompileResult, InputFile, StructId, compile_files},
     eval::{DiagnosticLevel, View, eval_struct},
 };
 use hexbait_parse::result_to_json;
@@ -45,11 +45,9 @@ struct Config {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::parse();
 
-    let mut builtin = built_in_format_descriptions();
-
     if config.list {
         let mut as_str = String::new();
-        for name in builtin.keys() {
+        for name in BUILTIN_WORLD.struct_names() {
             as_str.push_str(name);
             as_str.push('\n');
         }
@@ -64,26 +62,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
     }
 
-    let parser = match (config.custom, config.parse_as) {
+    let user_world;
+    let (world, struct_id) = match (config.custom, config.parse_as) {
         (Some(path), _) => {
             let content = std::fs::read_to_string(&path)?;
             let source_name = path.display().to_string();
 
-            match compile_file(&source_name, &content) {
-                CompileResult::NoDiagnostics { ir } => ir,
-                CompileResult::WithWarnings { ir, diagnostics } => {
+            user_world = match compile_files(
+                &[InputFile::from_name_and_content(&source_name, &content)],
+                &BUILTIN_WORLD,
+            ) {
+                CompileResult::NoDiagnostics { ir: _, world } => world,
+                CompileResult::WithWarnings {
+                    ir: _,
+                    world,
+                    diagnostics,
+                } => {
                     diagnostics.emit_to_stderr();
-                    ir
+                    world
                 }
                 CompileResult::Failure { diagnostics } => {
                     diagnostics.emit_to_stderr();
                     std::process::exit(1);
                 }
-            }
+            };
+
+            (&user_world, StructId::main_struct_of_first_file())
         }
         (None, Some(name)) => {
-            if let Some(parser) = builtin.remove(&*name) {
-                parser
+            if let Some(struct_id) = BUILTIN_WORLD.struct_with_name(&name) {
+                (&*BUILTIN_WORLD, struct_id)
             } else {
                 eprintln!("unknown definition name: {name}, exiting...");
                 std::process::exit(1);
@@ -101,7 +109,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let view = View::from_input(input);
 
-    let result = eval_struct(&parser, parser.main_struct_id(), view, RelativeOffset::ZERO);
+    let result = eval_struct(world, struct_id, view, RelativeOffset::ZERO);
     let as_json = result_to_json(&result, config.detailed);
 
     match writeln!(io::stdout().lock(), "{as_json}") {

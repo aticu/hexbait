@@ -416,6 +416,33 @@ fn parse_type_raw(p: &mut Parser, nested: bool) {
 
             NodeKind::FlagsParseType
         }
+        Some(TokenKind::Identifier)
+            if p.peek().nth(1).is_some_and(|t| t.kind == TokenKind::Colon)
+                && p.peek().nth(2).is_some_and(|t| t.kind == TokenKind::Colon) =>
+        {
+            let mut keep_going = true;
+            while keep_going {
+                p.ensure_progress(|p| {
+                    p.node(|p| {
+                        p.expect(TokenKind::Identifier);
+
+                        if p.cur() == Some(TokenKind::Colon)
+                            && p.peek().nth(1).is_some_and(|t| t.kind == TokenKind::Colon)
+                        {
+                            p.expect(TokenKind::Colon);
+                            p.expect(TokenKind::Colon);
+                            keep_going = true;
+                        } else {
+                            keep_going = false;
+                        }
+
+                        NodeKind::PathParseTypeComponent
+                    });
+                });
+            }
+
+            NodeKind::PathParseType
+        }
         Some(TokenKind::Identifier) => {
             p.expect(TokenKind::Identifier);
             NodeKind::NamedParseType

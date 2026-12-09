@@ -1,0 +1,20 @@
+---
+source: hexbait-lang/tests/analysis.rs
+expression: "struct A {\n\tb other_file::B;\n}\n"
+input_file: hexbait-lang/tests/analysis-cases/cyclic_use.hbl
+---
+error: this struct refers to itself (possibly indirectly)
+  ┌─ cyclic_use.hbl:1:1
+  │  
+1 │ ╭ struct A {
+2 │ │     b other_file::B;
+3 │ │ }
+  │ ╰─^ cyclic struct definition
+4 │   
+  │  
+  ┌─ cyclic_use/other_file.hbl:2:4
+  │
+1 │ struct B {
+2 │     a cyclic_use::A;
+  │       ------------- used here
+3 │ }

@@ -1,0 +1,5 @@
+struct a {
+	let builtin_struct = 0;
+}
+
+let builtin_struct_root = 0;

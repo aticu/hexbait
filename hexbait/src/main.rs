@@ -17,6 +17,7 @@ use hexbait::{
     },
     state::{JumpToError, State},
 };
+use hexbait_builtin_parsers::BUILTIN_WORLD;
 use hexbait_common::{AbsoluteOffset, Input};
 use hexbait_lang::{
     compile::{CompileResult, compile_repl_statement},
@@ -161,14 +162,17 @@ impl eframe::App for HexbaitApp {
 
                     if jump_to_text.response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
                     {
-                        let (ir, diagnostics) = match compile_repl_statement(
-                            "jump_to_input",
+                        let (ir_and_world, diagnostics) = match compile_repl_statement(
                             &self.context.state.general_gui_state.jump_to_expr,
+                            &BUILTIN_WORLD,
+                            self.context.state.parse_state.user_world().cloned(),
                         ) {
-                            CompileResult::NoDiagnostics { ir } => (Some(ir), None),
-                            CompileResult::WithWarnings { ir, diagnostics } => {
-                                (Some(ir), Some(diagnostics))
-                            }
+                            CompileResult::NoDiagnostics { ir, world } => (Some((ir, world)), None),
+                            CompileResult::WithWarnings {
+                                ir,
+                                world,
+                                diagnostics,
+                            } => (Some((ir, world)), Some(diagnostics)),
                             CompileResult::Failure { diagnostics } => (None, Some(diagnostics)),
                         };
 
@@ -177,10 +181,10 @@ impl eframe::App for HexbaitApp {
                                 Some(JumpToError::Compile(diagnostics));
                         }
 
-                        if let Some(ir) = &ir {
+                        if let Some((ir, world)) = &ir_and_world {
                             let view = View::from_input(self.context.input.clone());
                             let eval_result =
-                                eval_repl_statement(ir, self.context.state.endianness, view);
+                                eval_repl_statement(world, ir, self.context.state.endianness, view);
 
                             if let ValueKind::Integer(int) = &eval_result.value.kind {
                                 if let Ok(offset) = u64::try_from(int)

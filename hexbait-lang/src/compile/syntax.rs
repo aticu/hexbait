@@ -101,8 +101,12 @@ pub enum NodeKind {
     Scope,
 
     // Parse types
-    /// A parse type that is a single identifier.
+    /// A named parse type defined in the same file.
     NamedParseType,
+    /// A named parse type defined in a different file.
+    PathParseType,
+    /// A single component of a path parse type.
+    PathParseTypeComponent,
     /// A parse type that parses a dynamically sized signed integer.
     DynamicSizeIntParseType,
     /// A parse type that parses a dynamically sized unsigned integer.

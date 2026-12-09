@@ -1,0 +1,24 @@
+---
+source: hexbait-lang/tests/analysis.rs
+expression: "a file::a;\nb file::b;\nu file::u;\nf file;\n"
+input_file: hexbait-lang/tests/analysis-cases/user_builtin_ambiguity.hbl
+---
+warning: multiple resolutions are possible for this path, defaulting to the user definition
+  ┌─ user_builtin_ambiguity.hbl:1:3
+  │
+1 │ a file::a;
+  │   ^^^^^^^ ambiguous struct reference
+2 │ b file::b;
+  │
+  = to disambiguate and silence this warning add a `user::` or `builtin::` prefix
+
+
+warning: multiple resolutions are possible for this path, defaulting to the user definition
+  ┌─ user_builtin_ambiguity.hbl:4:3
+  │
+3 │ u file::u;
+4 │ f file;
+  │   ^^^^ ambiguous struct reference
+5 │ 
+  │
+  = to disambiguate and silence this warning add a `user::` or `builtin::` prefix

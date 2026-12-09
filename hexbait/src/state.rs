@@ -94,6 +94,8 @@ impl State {
             MarkType::SearchResult,
         );
         self.marked_locations.end_of_frame();
+
+        self.parse_state.end_of_frame();
     }
 }
 

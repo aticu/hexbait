@@ -1,0 +1,24 @@
+---
+source: hexbait-lang/tests/analysis.rs
+expression: "a other_file::_private;\nb other_file::inner;\nc other_file::public;\n"
+input_file: hexbait-lang/tests/analysis-cases/use_of_private.hbl
+---
+error: could not find struct `_private`
+  ┌─ use_of_private.hbl:1:3
+  │
+1 │ a other_file::_private;
+  │   ^^^^^^^^^^^^^^^^^^^^ unknown struct name
+2 │ b other_file::inner;
+  │
+  = a struct definition was found, but it was private
+
+
+error: could not find struct `inner`
+  ┌─ use_of_private.hbl:2:3
+  │
+1 │ a other_file::_private;
+2 │ b other_file::inner;
+  │   ^^^^^^^^^^^^^^^^^ unknown struct name
+3 │ c other_file::public;
+  │
+  = a struct definition was found, but it was private

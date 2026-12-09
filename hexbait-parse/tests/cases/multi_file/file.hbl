@@ -1,0 +1,5 @@
+struct a {
+	let user_struct = 0;
+}
+
+let user_struct_root = 0;

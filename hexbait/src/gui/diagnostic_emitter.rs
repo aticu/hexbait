@@ -12,11 +12,7 @@ pub fn emit_diagnostics(ui: &mut Ui, diagnostics: &Diagnostics) {
             ui.visuals().text_color(),
         );
 
-        diagnostic.emit(
-            &mut emitter,
-            diagnostics.source_name(),
-            diagnostics.source_text(),
-        );
+        diagnostic.emit(&mut emitter, diagnostics);
 
         ui.label(emitter.into_job());
     }

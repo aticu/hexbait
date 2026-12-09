@@ -1,10 +1,10 @@
 //! Implements a test harness for the parser output.
 
-use std::{ffi::OsStr, path::Path};
+use std::{ffi::OsStr, fs, io, path::Path};
 
 use hexbait_common::{Input, RelativeOffset};
 use hexbait_lang::{
-    compile::{CompileResult, compile_file},
+    compile::{CompileResult, InputFile, StructId, World, compile_builtin_world, compile_files},
     eval::{View, eval_struct},
 };
 use hexbait_parse::result_to_json;
@@ -15,7 +15,6 @@ fn cases() {
     insta::glob!("cases/**/spec.hbl", |spec_path| {
         let dir = spec_path.parent().unwrap();
         let spec = std::fs::read_to_string(spec_path).unwrap();
-        let spec_name = spec_path.to_string_lossy();
 
         let mut tests_run = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -31,11 +30,7 @@ fn cases() {
             let input =
                 parse_hex(&hex_text).unwrap_or_else(|err| panic!("{}: {err}", path.display()));
             let debug_info = format!("\n=== Spec ===\n{spec}\n\n=== Hex ===\n{hex_text}");
-            insta::assert_snapshot!(
-                name.clone(),
-                render(&spec_name, &spec, &input, spec_path),
-                &debug_info
-            );
+            insta::assert_snapshot!(name.clone(), render(&input, spec_path), &debug_info);
 
             tests_run += 1;
         }
@@ -47,18 +42,53 @@ fn cases() {
 }
 
 /// Renders the parsed JSON for later diffing.
-fn render(name: &str, spec: &str, input: &[u8], path: &Path) -> String {
-    let ir = match compile_file(name, spec) {
-        CompileResult::NoDiagnostics { ir } => ir,
-        CompileResult::WithWarnings { ir: _, diagnostics }
-        | CompileResult::Failure { diagnostics } => {
-            diagnostics.emit_to_stderr();
-            panic!("test case {} did not compile correctly", path.display());
-        }
-    };
+fn render(input: &[u8], path: &Path) -> String {
+    let test_folder = path.parent().unwrap().to_path_buf();
+    let mut builtin_folder = test_folder.clone();
+    builtin_folder.push("builtin");
+
+    let mut allow_warnings_path = test_folder.clone();
+    allow_warnings_path.push("allow_warnings");
+    let allow_warnings = allow_warnings_path.try_exists().unwrap();
+
+    let builtin_files = read_all_hbl_files_in_dir(&builtin_folder);
+    let builtin_world = unwrap_compile_result(
+        compile_builtin_world(&Vec::from_iter(
+            builtin_files
+                .iter()
+                .map(|(name, content)| InputFile::from_name_and_content(name, content)),
+        )),
+        path,
+        allow_warnings,
+    );
+
+    let mut files = read_all_hbl_files_in_dir(&test_folder);
+    let spec_file_idx = files
+        .iter()
+        .position(|(name, _)| name.ends_with("spec.hbl"))
+        .unwrap();
+
+    // ensure the spec file is the first
+    let spec_file = files.remove(spec_file_idx);
+    files.insert(0, spec_file);
+
+    let world = unwrap_compile_result(
+        compile_files(
+            &Vec::from_iter(
+                files
+                    .iter()
+                    .map(|(name, content)| InputFile::from_name_and_content(name, content)),
+            ),
+            Box::leak(Box::new(builtin_world)),
+        ),
+        path,
+        allow_warnings,
+    );
+
+    let struct_id = StructId::main_struct_of_first_file();
 
     let view = View::from_input(Input::from_bytes(input));
-    let result = eval_struct(&ir, ir.main_struct_id(), view, RelativeOffset::ZERO);
+    let result = eval_struct(&world, struct_id, view, RelativeOffset::ZERO);
 
     serde_json::to_string_pretty(&result_to_json(&result, true)).unwrap()
 }
@@ -111,4 +141,63 @@ fn nibble(byte: u8) -> Option<u8> {
 /// Builds the error message for a byte that is not a hex digit.
 fn bad_digit(line: usize, col: usize, byte: u8) -> String {
     format!("{line}:{col}: `{}` is not a hex digit", byte.escape_ascii())
+}
+
+/// Unwraps a compile result, panicking if it contains errors.
+fn unwrap_compile_result(result: CompileResult<()>, path: &Path, allow_warnings: bool) -> World {
+    match result {
+        CompileResult::NoDiagnostics { ir: _, world } => world,
+        CompileResult::WithWarnings {
+            ir: _,
+            world,
+            diagnostics,
+        } => {
+            if allow_warnings {
+                world
+            } else {
+                diagnostics.emit_to_stderr();
+                panic!(
+                    "test case {} had warnings, add an `allow_warnings` file next to `spec.hbl` to allow this",
+                    path.display()
+                );
+            }
+        }
+        CompileResult::Failure { diagnostics } => {
+            diagnostics.emit_to_stderr();
+            panic!("test case {} did not compile correctly", path.display());
+        }
+    }
+}
+
+/// Reads all .hbl-files in a path and returns them in a deterministic order.
+fn read_all_hbl_files_in_dir(path: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+
+    let read_dir = match fs::read_dir(path) {
+        Ok(read_dir) => read_dir,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return files,
+        Err(err) => panic!("could not read test dir `{}`: {err}", path.display()),
+    };
+
+    for entry in read_dir {
+        let entry = entry.unwrap();
+        if entry.path().extension() == Some(OsStr::new("hbl")) {
+            let name = entry
+                .path()
+                .strip_prefix(path.parent().unwrap())
+                .unwrap()
+                .as_os_str()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let content = fs::read_to_string(entry.path()).unwrap();
+
+            files.push((name, content));
+        }
+    }
+
+    // ensure a deterministic order
+    files.sort();
+
+    files
 }

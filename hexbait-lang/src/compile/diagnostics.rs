@@ -4,8 +4,9 @@
 
 use std::{io, slice};
 
-use crate::compile::Span;
+use crate::compile::{FileId, FileName, InputFile, Span, world::WorldRef};
 
+use codespan_reporting::files::Files;
 pub use custom_emitter::{DiagnosticEmitter, RgbColor, Style};
 
 mod custom_emitter;
@@ -107,7 +108,9 @@ impl Diagnostic {
     }
 
     /// Turns this diagnostic into a `codespan_reporting` diagnostic.
-    fn to_codespan_reporting_diagnostic(&self) -> codespan_reporting::diagnostic::Diagnostic<()> {
+    fn to_codespan_reporting_diagnostic(
+        &self,
+    ) -> codespan_reporting::diagnostic::Diagnostic<FileId> {
         use codespan_reporting::diagnostic::Severity;
 
         let severity = match self.level {
@@ -119,21 +122,23 @@ impl Diagnostic {
             .with_message(self.message())
             .with_label(
                 codespan_reporting::diagnostic::Label::primary(
-                    (),
+                    self.main_label().span().file_id(),
                     self.main_label().span().range(),
                 )
                 .with_message(self.main_label().message()),
             )
             .with_labels_iter(self.additional_labels().map(|label| {
-                codespan_reporting::diagnostic::Label::secondary((), label.span().range())
-                    .with_message(label.message())
+                codespan_reporting::diagnostic::Label::secondary(
+                    label.span().file_id(),
+                    label.span().range(),
+                )
+                .with_message(label.message())
             }))
             .with_notes_iter(self.help.iter().cloned())
     }
 
     /// Emits the diagnostic to the given writer.
-    pub fn emit_to_stderr(&self, source_name: &str, source_text: &str) -> io::Result<()> {
-        let file = codespan_reporting::files::SimpleFile::new(source_name, source_text);
+    pub fn emit_to_stderr(&self, diagnostics: &Diagnostics) -> io::Result<()> {
         let diagnostic = self.to_codespan_reporting_diagnostic();
 
         let config = Diagnostic::reporting_config();
@@ -143,42 +148,36 @@ impl Diagnostic {
                 codespan_reporting::term::termcolor::ColorChoice::Auto,
             ),
             &config,
-            &file,
+            &diagnostics,
             &diagnostic,
         ) {
             Ok(()) => Ok(()),
             Err(err) => match err {
                 codespan_reporting::files::Error::Io(err) => Err(err),
-                _ => unreachable!("this is a bug"),
+                _ => unreachable!("could not emit diagnostics: {err}"),
             },
         }
     }
 
     /// Emits the diagnostic to the given writer.
-    pub fn emit_to_str(&self, source_name: &str, source_text: &str) -> io::Result<String> {
-        let file = codespan_reporting::files::SimpleFile::new(source_name, source_text);
+    pub fn emit_to_str(&self, diagnostics: &Diagnostics) -> io::Result<String> {
         let diagnostic = self.to_codespan_reporting_diagnostic();
 
         let config = Diagnostic::reporting_config();
         let mut out = String::new();
 
-        match codespan_reporting::term::emit_to_string(&mut out, &config, &file, &diagnostic) {
+        match codespan_reporting::term::emit_to_string(&mut out, &config, &diagnostics, &diagnostic)
+        {
             Ok(()) => Ok(out),
             Err(err) => match err {
                 codespan_reporting::files::Error::Io(err) => Err(err),
-                _ => unreachable!("this is a bug"),
+                _ => unreachable!("could not emit diagnostics: {err}"),
             },
         }
     }
 
     /// Emits the diagnostic.
-    pub fn emit<E: DiagnosticEmitter>(
-        &self,
-        emitter: &mut E,
-        source_name: &str,
-        source_text: &str,
-    ) {
-        let file = codespan_reporting::files::SimpleFile::new(source_name, source_text);
+    pub fn emit<E: DiagnosticEmitter>(&self, emitter: &mut E, diagnostics: &Diagnostics) {
         let diagnostic = self.to_codespan_reporting_diagnostic();
 
         let config = Diagnostic::reporting_config();
@@ -186,11 +185,11 @@ impl Diagnostic {
         match codespan_reporting::term::emit_to_write_style(
             &mut custom_emitter::Emitter(emitter),
             &config,
-            &file,
+            &diagnostics,
             &diagnostic,
         ) {
             Ok(()) => (),
-            Err(_) => unreachable!("this is a bug"),
+            Err(err) => unreachable!("could not emit diagnostics: {err}"),
         }
     }
 }
@@ -246,10 +245,10 @@ impl Label {
 /// Contains multiple diagnostics.
 #[derive(Debug, Clone)]
 pub struct Diagnostics {
-    /// The name of the source for these diagnostics.
-    source_name: String,
-    /// The source text that these diagnostics are derived from.
-    source_text: String,
+    /// The file names and content used for diagnostics.
+    files: Vec<(FileName, String)>,
+    /// The builtin world for referencing spans in it.
+    parent_world: Option<WorldRef>,
     /// Whether the diagnostics contain any errors that cause a compilation failure.
     contains_errors: bool,
     /// The diagnostics themselves.
@@ -258,23 +257,23 @@ pub struct Diagnostics {
 
 impl Diagnostics {
     /// Creates a new diagnostics store.
-    pub fn new(source_name: impl ToString, source_text: impl ToString) -> Diagnostics {
+    pub fn new(files: &[InputFile], parent_world: Option<WorldRef>) -> Diagnostics {
         Diagnostics {
-            source_name: source_name.to_string(),
-            source_text: source_text.to_string(),
+            files: files
+                .iter()
+                .map(|file| {
+                    (
+                        FileName {
+                            full_name: file.name.into(),
+                        },
+                        file.content.to_string(),
+                    )
+                })
+                .collect(),
+            parent_world,
             contains_errors: false,
             diagnostics: Vec::new(),
         }
-    }
-
-    /// Returns the source name for the diagnostics.
-    pub fn source_name(&self) -> &str {
-        &self.source_name
-    }
-
-    /// Returns the source text for the diagnostics.
-    pub fn source_text(&self) -> &str {
-        &self.source_text
     }
 
     /// Adds a diagnostic to the store.
@@ -316,9 +315,7 @@ impl Diagnostics {
     /// Emits the diagnostics to stderr.
     pub fn emit_to_stderr(&self) {
         for diagnostic in &self.diagnostics {
-            diagnostic
-                .emit_to_stderr(&self.source_name, &self.source_text)
-                .unwrap();
+            diagnostic.emit_to_stderr(self).unwrap();
         }
     }
 }
@@ -330,5 +327,83 @@ impl<'a> IntoIterator for &'a Diagnostics {
 
     fn into_iter(self) -> Self::IntoIter {
         self.diagnostics.iter()
+    }
+}
+
+impl<'this> Files<'this> for &'this Diagnostics {
+    type FileId = FileId;
+
+    type Name = &'this str;
+
+    type Source = &'this str;
+
+    fn name(&'this self, id: Self::FileId) -> Result<Self::Name, codespan_reporting::files::Error> {
+        if let Some(world) = &self.parent_world
+            && world.can_resolve_file(id)
+        {
+            world.resolve_file_id(id).map(|s| s.name())
+        } else {
+            let idx = match id {
+                FileId::Builtin(idx) => idx as usize,
+                FileId::User(idx) => idx as usize,
+                FileId::Repl => 0,
+            };
+            self.files.get(idx).map(|name| &name.0)
+        }
+        .map(|name| name.full_name())
+        .ok_or(codespan_reporting::files::Error::FileMissing)
+    }
+
+    fn source(
+        &'this self,
+        id: Self::FileId,
+    ) -> Result<Self::Source, codespan_reporting::files::Error> {
+        if let Some(world) = &self.parent_world
+            && world.can_resolve_file(id)
+        {
+            world.resolve_file_id(id).map(|s| s.content())
+        } else {
+            let idx = match id {
+                FileId::Builtin(idx) => idx as usize,
+                FileId::User(idx) => idx as usize,
+                FileId::Repl => 0,
+            };
+            self.files.get(idx).map(|name| &*name.1)
+        }
+        .ok_or(codespan_reporting::files::Error::FileMissing)
+    }
+
+    fn line_index(
+        &'this self,
+        id: Self::FileId,
+        byte_index: usize,
+    ) -> Result<usize, codespan_reporting::files::Error> {
+        Ok(codespan_reporting::files::line_starts(self.source(id)?)
+            .collect::<Vec<_>>()
+            .binary_search(&byte_index)
+            .unwrap_or_else(|next_line| next_line - 1))
+    }
+
+    fn line_range(
+        &'this self,
+        id: Self::FileId,
+        line_index: usize,
+    ) -> Result<std::ops::Range<usize>, codespan_reporting::files::Error> {
+        let source = self.source(id)?;
+        let line_starts = codespan_reporting::files::line_starts(source).collect::<Vec<_>>();
+
+        let line_start =
+            *line_starts
+                .get(line_index)
+                .ok_or(codespan_reporting::files::Error::LineTooLarge {
+                    given: line_index,
+                    max: line_starts.len() - 1,
+                })?;
+        let line_end = line_starts
+            .get(line_index + 1)
+            .copied()
+            .unwrap_or(source.len());
+
+        Ok(line_start..line_end)
     }
 }

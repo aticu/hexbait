@@ -1,0 +1,50 @@
+---
+source: hexbait-parse/tests/cases.rs
+expression: "\n=== Spec ===\na file::a;\nb user::file::a;\nc builtin::file::a;\n\nf file;\n\n\n=== Hex ===\n\n"
+input_file: hexbait-parse/tests/cases/multi_file/spec.hbl
+---
+{
+  "value": {
+    "value": {
+      "a": {
+        "value": {
+          "user_struct": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      },
+      "b": {
+        "value": {
+          "user_struct": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      },
+      "c": {
+        "value": {
+          "builtin_struct": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      },
+      "f": {
+        "value": {
+          "user_struct_root": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      }
+    },
+    "provenance": ""
+  },
+  "errors": [],
+  "warnings": []
+}

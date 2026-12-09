@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::compile::Span;
+use crate::compile::{FileId, Span};
 
 /// Describes all kinds of possible tokens.
 #[derive(
@@ -311,7 +311,7 @@ impl fmt::Debug for Token {
 }
 
 /// Lexes the given input into tokens.
-pub fn lex(input: &str) -> Vec<Token> {
+pub fn lex(input: &str, file_id: FileId) -> Vec<Token> {
     let mut lexer = logos::Lexer::new(input);
     let mut tokens = Vec::new();
 
@@ -342,13 +342,13 @@ pub fn lex(input: &str) -> Vec<Token> {
 
                 tokens.push(Token {
                     kind: TokenKind::BlockComment,
-                    span: Span::from_start_end(start, end),
+                    span: Span::from_start_end(start, end, file_id),
                 });
             }
             _ => {
                 tokens.push(Token {
                     kind,
-                    span: Span::from_start_end(start, end),
+                    span: Span::from_start_end(start, end, file_id),
                 });
             }
         }

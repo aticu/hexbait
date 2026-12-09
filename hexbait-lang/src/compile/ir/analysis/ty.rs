@@ -5,7 +5,7 @@ use std::{collections::HashMap, fmt};
 use crate::compile::{Span, ir::Symbol};
 
 /// A type in the hexbait language.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Ty {
     /// The kind of the type.
     pub kind: TyKind,
@@ -309,7 +309,7 @@ impl Ty {
 }
 
 /// The kind of a type in the hexbait language.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum TyKind {
     /// An invalid type produced by an already reported error.
     Error,
@@ -431,7 +431,7 @@ impl TyKind {
 }
 
 /// The type of a struct.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct StructTy {
     /// The fields of the struct.
     fields: Vec<FieldTy>,
@@ -455,7 +455,7 @@ impl StructTy {
 }
 
 /// The type of a struct field.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct FieldTy {
     /// The name of the field.
     pub name: Symbol,
@@ -466,7 +466,7 @@ pub struct FieldTy {
 }
 
 /// The availability of a field.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum Availability {
     /// The field is guaranteed to be available.
     Guaranteed,

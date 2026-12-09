@@ -1,7 +1,7 @@
 //! Implements the parser for the hexbait language.
 
 use crate::compile::{
-    Diagnostic,
+    Diagnostic, FileId,
     ast::{AstNode, File, ReplStatement},
     lexer::{Token, lex},
     syntax::{NodeKind, SyntaxKind},
@@ -22,19 +22,23 @@ pub struct Parse<Result> {
 }
 
 /// Parses the given file content.
-pub fn parse_file(source: &str) -> Parse<File> {
-    parse(source, implementation::file)
+pub fn parse_file(source: &str, file_id: FileId) -> Parse<File> {
+    parse(source, file_id, implementation::file)
 }
 
 /// Parses the given expression.
-pub fn parse_expr(source: &str) -> Parse<ReplStatement> {
-    parse(source, implementation::repl_statement)
+pub fn parse_expr(source: &str, file_id: FileId) -> Parse<ReplStatement> {
+    parse(source, file_id, implementation::repl_statement)
 }
 
 /// Parses the given text.
-fn parse<Result: AstNode>(source: &str, parse_fn: impl FnOnce(&mut Parser)) -> Parse<Result> {
-    let tokens = lex(source);
-    let mut p = Parser::new(source, &tokens);
+fn parse<Result: AstNode>(
+    source: &str,
+    file_id: FileId,
+    parse_fn: impl FnOnce(&mut Parser),
+) -> Parse<Result> {
+    let tokens = lex(source, file_id);
+    let mut p = Parser::new(source, &tokens, file_id);
     parse_fn(&mut p);
 
     let token = |t: &Token, builder: &mut GreenNodeBuilder| {

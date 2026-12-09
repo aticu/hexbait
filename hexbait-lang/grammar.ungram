@@ -123,6 +123,7 @@ ElseBlock =
 // Describes how a value can be parsed.
 ParseType =
   NamedParseType
+| PathParseType
 | DynamicSizeIntParseType
 | DynamicSizeUIntParseType
 | BytesParseType
@@ -135,9 +136,16 @@ ParseType =
 // Refers by name to a different parse type by name.
 // This includes signed and unsigned integer types (`uN` and `iN` where `N` is a number respectively).
 // For example `u32` will parse four bytes with the current endianness as a 32-bit unsigned number.
-// WARNING: Currently unimplemented for types other than integers.
 NamedParseType =
   name:'ident'
+
+// Refers to a named parse type in another file.
+PathParseType =
+  PathParseTypeComponent*
+
+// A single component of a path parse type.
+PathParseTypeComponent =
+  name:'ident' '::'?
 
 // Parses a dynamically sized signed integer where the size (in bits) is specified by the expression.
 DynamicSizeIntParseType =
