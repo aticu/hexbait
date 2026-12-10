@@ -110,6 +110,22 @@ impl CompiledFile {
     }
 }
 
+/// The path of a visible struct.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone)]
+struct VisibleStructPath {
+    /// The path to use for sorting.
+    sort_path: String,
+    /// The path to display, `Some(_)` only when different from the sort path.
+    display_path: Option<String>,
+}
+
+impl VisibleStructPath {
+    /// The display path of the visible struct path.
+    fn display_path(&self) -> &str {
+        self.display_path.as_deref().unwrap_or(&self.sort_path)
+    }
+}
+
 /// The type of a world.
 #[derive(Debug)]
 pub enum WorldType {
@@ -139,7 +155,7 @@ pub struct World {
     /// The resolved paths in the world.
     resolved_paths: HashMap<Span, StructId>,
     /// The rendered paths for outside use.
-    visible_structs: BTreeMap<String, StructId>,
+    visible_structs: BTreeMap<VisibleStructPath, StructId>,
 }
 
 impl World {
@@ -151,17 +167,29 @@ impl World {
     ) -> World {
         let mut visible_structs = BTreeMap::new();
 
-        let mut insert_path = |path: &str, id: StructId| {
-            if let Some(other_id) = visible_structs.remove(path) {
-                visible_structs.insert(format!("builtin::{path}"), other_id);
-                visible_structs.insert(format!("user::{path}"), id);
+        let mut insert_path = |path: VisibleStructPath, id: StructId| {
+            if let Some(other_id) = visible_structs.remove(&path) {
+                visible_structs.insert(
+                    VisibleStructPath {
+                        sort_path: path.sort_path.clone(),
+                        display_path: Some(format!("builtin::{}", path.sort_path)),
+                    },
+                    other_id,
+                );
+                visible_structs.insert(
+                    VisibleStructPath {
+                        sort_path: path.sort_path.clone(),
+                        display_path: Some(format!("user::{}", path.sort_path)),
+                    },
+                    id,
+                );
             } else {
-                visible_structs.insert(path.to_string(), id);
+                visible_structs.insert(path, id);
             }
         };
         let mut add_paths_from_world = |world: &World| {
             for (path, id) in &world.visible_structs {
-                insert_path(path, *id);
+                insert_path(path.clone(), *id);
             }
         };
 
@@ -208,7 +236,13 @@ impl World {
                     }
                 );
 
-                insert_path(&path, struct_id);
+                insert_path(
+                    VisibleStructPath {
+                        sort_path: path.to_string(),
+                        display_path: None,
+                    },
+                    struct_id,
+                );
             }
         }
 
@@ -246,12 +280,14 @@ impl World {
 
     /// The names of structs contained in this world.
     pub fn struct_names(&self) -> impl Iterator<Item = &str> {
-        self.visible_structs.keys().map(|name| &**name)
+        self.visible_structs.keys().map(|name| name.display_path())
     }
 
     /// Returns the struct with the given name.
     pub fn struct_with_name(&self, name: &str) -> Option<StructId> {
-        self.visible_structs.get(name).copied()
+        self.visible_structs
+            .iter()
+            .find_map(|(struct_name, id)| (struct_name.display_path() == name).then_some(*id))
     }
 
     /// Returns a reference to the builtin world.
