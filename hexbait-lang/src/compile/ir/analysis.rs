@@ -6,7 +6,7 @@ use crate::compile::{
     Diagnostic, Diagnostics, FileName, Span,
     diagnostics::Label,
     ir::{
-        ReplStatement, Struct, StructPath,
+        ReplStatement, Struct,
         analysis::{
             expr::ExtraExprCtx,
             ty::{Ty, TyKind},
@@ -38,7 +38,7 @@ pub fn check_files(
     parent_world: Option<&'static World>,
 ) -> World {
     let mut struct_states = Vec::from_iter(files.into_iter().map(|file| FileLoweringState {
-        name: Some(file.name),
+        name: file.name,
         content: Some(file.content),
         structs: Vec::from_iter(file.structs.into_iter().map(|s| StructLoweringState {
             name: s.name.clone(),
@@ -59,15 +59,15 @@ pub fn check_files(
 
         let mut structs = Vec::new();
         for i in 0..ctx.struct_states[file_num].structs.len() {
-            let Some(ty) = ctx.ensure_lowered(
-                StructId {
-                    file: file_id,
-                    local_id: LocalStructId { idx: i },
-                },
-                None,
-            ) else {
-                continue;
-            };
+            let ty = ctx
+                .ensure_lowered(
+                    StructId {
+                        file: file_id,
+                        local_id: LocalStructId { idx: i },
+                    },
+                    None,
+                )
+                .expect("struct could be lowered");
             let ty = ty.clone();
 
             structs.push(CompiledStruct::new(
@@ -77,7 +77,7 @@ pub fn check_files(
         }
 
         compiled_files.push(CompiledFile::new(
-            ctx.struct_states[file_num].name.take().unwrap(),
+            ctx.struct_states[file_num].name.clone(),
             ctx.struct_states[file_num].content.take().unwrap(),
             structs,
         ));
@@ -98,9 +98,12 @@ pub fn check_repl_statement(
     diagnostics: &mut Diagnostics,
     builtin_world: &'static World,
     user_world: Option<Arc<World>>,
+    content: &str,
 ) -> World {
     let mut struct_states = vec![FileLoweringState {
-        name: None,
+        name: FileName {
+            full_name: "repl_input".into(),
+        },
         content: None,
         structs: Vec::from_iter(repl_statement.structs.iter().cloned().map(|s| {
             StructLoweringState {
@@ -126,12 +129,39 @@ pub fn check_repl_statement(
 
     env.check_expr(&mut ctx, repl_statement.expr(), &ExtraExprCtx::none());
 
+    let mut structs = Vec::new();
+    for i in 0..ctx.struct_states[0].structs.len() {
+        let Some(ty) = ctx.ensure_lowered(
+            StructId {
+                file: FileId::Repl,
+                local_id: LocalStructId { idx: i },
+            },
+            None,
+        ) else {
+            continue;
+        };
+        let ty = ty.clone();
+
+        structs.push(CompiledStruct::new(
+            ctx.struct_states[0].structs[i].ir.take().unwrap(),
+            ty,
+        ));
+    }
+
+    let file = CompiledFile::new(
+        FileName {
+            full_name: "repl_input".into(),
+        },
+        content.into(),
+        structs,
+    );
+
     World::new(
         WorldType::Repl {
             builtin_world,
             user_world: user_world.clone(),
         },
-        Vec::new(),
+        vec![file],
         ctx.resolved_paths,
     )
 }
@@ -152,7 +182,7 @@ enum StructLoweringResult {
 /// The state of lowering a single file.
 struct FileLoweringState {
     /// The name of the file.
-    name: Option<FileName>,
+    name: FileName,
     /// The content of the file.
     content: Option<Box<str>>,
     /// The structs being lowered.
@@ -180,7 +210,7 @@ struct AnalysisCtx<'ctx> {
     /// The lowering states of all structs.
     struct_states: &'ctx mut Vec<FileLoweringState>,
     /// The resolved paths of structs.
-    resolved_paths: HashMap<StructPath, StructId>,
+    resolved_paths: HashMap<Span, StructId>,
 }
 
 impl<'ctx> AnalysisCtx<'ctx> {

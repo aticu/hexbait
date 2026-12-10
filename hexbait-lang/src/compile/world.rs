@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::compile::{
-    FileName,
-    ir::{NamedStructRef, Struct, StructPath, StructTy, Symbol},
+    FileName, Span,
+    ir::{NamedStructRef, Struct, StructTy, Symbol},
 };
 
 /// Globally identifies a struct within a world.
@@ -137,7 +137,7 @@ pub struct World {
     /// The files that are contained in this world.
     files: Vec<CompiledFile>,
     /// The resolved paths in the world.
-    resolved_paths: HashMap<StructPath, StructId>,
+    resolved_paths: HashMap<Span, StructId>,
     /// The rendered paths for outside use.
     visible_structs: BTreeMap<String, StructId>,
 }
@@ -147,7 +147,7 @@ impl World {
     pub fn new(
         ty: WorldType,
         files: Vec<CompiledFile>,
-        resolved_paths: HashMap<StructPath, StructId>,
+        resolved_paths: HashMap<Span, StructId>,
     ) -> World {
         let mut visible_structs = BTreeMap::new();
 
@@ -172,9 +172,10 @@ impl World {
                 builtin_world,
                 user_world,
             } => {
-                add_paths_from_world(builtin_world);
                 if let Some(user_world) = user_world.as_deref() {
                     add_paths_from_world(user_world);
+                } else {
+                    add_paths_from_world(builtin_world);
                 }
             }
         }
@@ -183,7 +184,7 @@ impl World {
             let file_id = match ty {
                 WorldType::Builtin => FileId::Builtin(file_num as u16),
                 WorldType::User { .. } => FileId::User(file_num as u16),
-                WorldType::Repl { .. } => unreachable!(),
+                WorldType::Repl { .. } => FileId::Repl,
             };
 
             for (struct_num, r#struct) in file.structs.iter().enumerate() {
@@ -219,6 +220,15 @@ impl World {
         }
     }
 
+    /// Returns the world that compiled the given span.
+    fn world_for(&self, span: Span) -> &World {
+        match span.file_id() {
+            FileId::Builtin(_) => self.builtin_world(),
+            FileId::User(_) => self.user_world(),
+            FileId::Repl => self,
+        }
+    }
+
     /// Resolves a reference to a named struct.
     pub fn resolve_named_struct_ref(
         &self,
@@ -226,7 +236,9 @@ impl World {
     ) -> Option<&CompiledStruct> {
         let struct_id = match named_struct_ref {
             NamedStructRef::ById { span: _, struct_id } => struct_id,
-            NamedStructRef::ByPath { span: _, path } => self.resolved_paths.get(path)?,
+            NamedStructRef::ByPath { span, path: _ } => {
+                self.world_for(*span).resolved_paths.get(span)?
+            }
         };
 
         self.resolve_struct_id(*struct_id)

@@ -1,0 +1,3 @@
+struct user {
+	let is_builtin = 0;
+}

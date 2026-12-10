@@ -133,9 +133,11 @@ impl Env<'_> {
                     };
 
                     let file_name = components[0].as_str();
-                    let Some(file_num) = ctx.struct_states.iter().position(|file| {
-                        file.name.as_ref().map(|name| name.semantic_name()) == Some(file_name)
-                    }) else {
+                    let Some(file_num) = ctx
+                        .struct_states
+                        .iter()
+                        .position(|file| file.name.semantic_name() == file_name)
+                    else {
                         if let Some(struct_id) = world_struct_id {
                             break 'id struct_id;
                         }
@@ -217,7 +219,7 @@ impl Env<'_> {
                     );
                 }
 
-                ctx.resolved_paths.insert(path.clone(), struct_id);
+                ctx.resolved_paths.insert(*span, struct_id);
 
                 (struct_id, *span)
             }

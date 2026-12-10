@@ -155,8 +155,10 @@ pub fn compile_repl_statement(
         WorldRef::Static(builtin_world)
     };
 
+    let name = "repl_input";
+
     let mut diagnostics = Diagnostics::new(
-        &[InputFile::from_name_and_content("repl_input", content)],
+        &[InputFile::from_name_and_content(name, content)],
         Some(world_ref),
     );
     let file_id = FileId::Repl;
@@ -164,7 +166,7 @@ pub fn compile_repl_statement(
     let parse = parse_expr(content, file_id);
     diagnostics.add_diagnostics(parse.diagnostics);
     let ir = lower_repl_statement(parse.ast, &mut diagnostics, file_id);
-    let world = check_repl_statement(&ir, &mut diagnostics, builtin_world, user_world);
+    let world = check_repl_statement(&ir, &mut diagnostics, builtin_world, user_world, content);
 
     if diagnostics.contains_errors() {
         CompileResult::Failure { diagnostics }

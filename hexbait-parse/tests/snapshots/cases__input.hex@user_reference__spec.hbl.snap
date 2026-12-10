@@ -1,0 +1,32 @@
+---
+source: hexbait-parse/tests/cases.rs
+expression: "\n=== Spec ===\na user::user::user;\nb builtin::user::user;\n\n\n=== Hex ===\n\n"
+input_file: hexbait-parse/tests/cases/user_reference/spec.hbl
+---
+{
+  "value": {
+    "value": {
+      "a": {
+        "value": {
+          "is_user": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      },
+      "b": {
+        "value": {
+          "is_builtin": {
+            "value": 0,
+            "provenance": ""
+          }
+        },
+        "provenance": ""
+      }
+    },
+    "provenance": ""
+  },
+  "errors": [],
+  "warnings": []
+}

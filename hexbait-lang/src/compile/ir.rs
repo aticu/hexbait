@@ -89,11 +89,11 @@ impl<T: From<SyntaxToken>> From<(SyntaxToken, FileId)> for Spanned<T> {
 #[derive(Debug)]
 pub struct File {
     /// The name of the file.
-    name: FileName,
+    pub(crate) name: FileName,
     /// The content of the file
-    content: Box<str>,
+    pub(crate) content: Box<str>,
     /// The main struct of the file.
-    structs: Vec<Struct>,
+    pub(crate) structs: Vec<Struct>,
 }
 
 impl File {
@@ -122,7 +122,7 @@ impl File {
 #[derive(Debug)]
 pub struct ReplStatement {
     /// Local structs defined within the statement.
-    structs: Vec<Struct>,
+    pub(crate) structs: Vec<Struct>,
     /// The expression that should be evaluated.
     expr: Expr,
 }
