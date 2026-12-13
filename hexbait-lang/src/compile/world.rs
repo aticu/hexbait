@@ -217,6 +217,11 @@ impl World {
 
             for (struct_num, r#struct) in file.structs.iter().enumerate() {
                 if r#struct.ir.is_private() {
+                    // don't expose private structs
+                    continue;
+                }
+                if struct_num == 0 && r#struct.ir.content.is_empty() {
+                    // don't expose empty file-level structs
                     continue;
                 }
 
