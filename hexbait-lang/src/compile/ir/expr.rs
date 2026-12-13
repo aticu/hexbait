@@ -115,6 +115,8 @@ pub enum ExprKind {
     Lit(Lit),
     /// The current parsing offset.
     Offset,
+    /// The length of the current scope.
+    ScopeLen,
     /// The last parsed element in a repeating expression.
     Last,
     /// The current length of the element in a repeating expression.

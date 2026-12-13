@@ -631,6 +631,7 @@ impl LoweringCtx<'_> {
                 let name = required_field!(metavar => name ? self => ExprKind::Error);
                 match name.text() {
                     "offset" => ExprKind::Offset,
+                    "scopelen" => ExprKind::ScopeLen,
                     "last" => ExprKind::Last,
                     "len" => ExprKind::Len,
                     "parent" => {
@@ -1212,6 +1213,7 @@ impl LoweringCtx<'_> {
                 }
             },
             ExprKind::Offset
+            | ExprKind::ScopeLen
             | ExprKind::Last
             | ExprKind::Len
             | ExprKind::FieldAccess { .. }

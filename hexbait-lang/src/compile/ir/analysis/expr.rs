@@ -45,6 +45,7 @@ impl Env<'_> {
         let kind = match &expr.kind {
             ExprKind::Lit(lit) => self.check_lit(lit),
             ExprKind::Offset => self.check_offset(),
+            ExprKind::ScopeLen => self.check_scopelen(),
             ExprKind::Last => self.check_last(ctx, expr.span, extra_ctx),
             ExprKind::Len => self.check_len(ctx, expr.span, extra_ctx),
             ExprKind::FieldAccess { struct_ref, field } => {
@@ -85,6 +86,14 @@ impl Env<'_> {
 
     /// Checks an offset expression.
     fn check_offset(&self) -> TyKind {
+        TyKind::Int {
+            non_zero: false,
+            non_negative: true,
+        }
+    }
+
+    /// Checks an scope length expression.
+    fn check_scopelen(&self) -> TyKind {
         TyKind::Int {
             non_zero: false,
             non_negative: true,

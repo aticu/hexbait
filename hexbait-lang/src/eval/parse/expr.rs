@@ -43,6 +43,10 @@ impl ParseContext<'_> {
                 kind: ValueKind::Integer(Int::from(cursor.offset().as_u64())),
                 provenance: Provenance::empty(),
             }),
+            ExprKind::ScopeLen => Ok(Value {
+                kind: ValueKind::Integer(Int::from(cursor.view().len().as_u64())),
+                provenance: Provenance::empty(),
+            }),
             ExprKind::Last => Ok(additional_ctx.last.static_analysis_expect().clone()),
             ExprKind::Len => Ok(additional_ctx.len.static_analysis_expect().clone()),
             ExprKind::UnOp { op, operand } => {
