@@ -69,7 +69,7 @@ impl ParseState {
         let mut files = Vec::new();
         for path in &self.custom_parsers {
             let name = path.to_string_lossy();
-            let content = std::fs::read_to_string(path).unwrap();
+            let content = std::fs::read_to_string(path).unwrap_or(String::new());
             files.push((name, content));
         }
         let mapped_files = files
