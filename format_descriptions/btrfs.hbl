@@ -1,0 +1,351 @@
+!endian("little");
+
+struct superblock {
+	!endian("little");
+	
+	!recover(at: 4096);
+		
+	scope at $offset until $offset + 4096 {
+		checksum bytes len 32;
+		fs_uuid bytes len 16;
+		physical_address u64;
+		flags u64;
+		magic bytes = "_BHRfS_M";
+		generation u64;
+		logical_address_of_root_tree_root u64;
+		logical_address_of_chunk_tree_root u64;
+		logical_address_of_log_tree_root u64;
+		log_root_transid u64;
+		total_bytes u64;
+		bytes_used u64;
+		root_dir_objectid u64;
+		num_devices u64;
+		sectorsize u32;
+		nodesize u32;
+		leafsize u32;
+		stripesize u32;
+		sys_chunk_array_size u32;
+		chunk_root_generation u64;
+		compat_flags flags u64 {};
+		compat_ro_flags flags u64 {
+			free_space_tree = 0x1,
+			free_space_tree_valid = 0x2,
+			verity = 0x4,
+			block_group_tree = 0x8,
+		};
+		incompat_flags flags u64 {
+			mixed_backref = 0x1,
+			default_subvol = 0x2,
+			mixed_groups = 0x4,
+			compress_lzo = 0x8,
+			compress_zstd = 0x10,
+			big_metadata = 0x20,
+			extended_iref = 0x40,
+			raid56 = 0x80,
+			skinny_metadata = 0x100,
+			no_holes = 0x200,
+			metadata_uuid = 0x400,
+			raid1c34 = 0x800,
+			zoned = 0x1000,
+			extent_tree_v2 = 0x2000,
+			raid_stripe_tree = 0x4000,
+			encrypt = 0x8000,
+			simple_quota = 0x100000,
+			remap_tree = 0x200000,
+		};
+		csum_type enum u16 {
+			crc32 = 0,
+			xxhash = 1,
+			sha256 = 2,
+			blake2 = 3,
+		};
+		root_level u8;
+		chunk_root_level u8;
+		log_root_level u8;
+		dev_item dev_item;
+		scope at $offset {
+			label bytes while $len < 0x100 && peek(u8) != 0;
+		}
+		!seek(by: 0x100);
+		cache_generation u64;
+		uuid_tree_generation u64;
+		reserved bytes len 0xf0;
+		scope at $offset until $offset + .sys_chunk_array_size {
+			system_chunks [{
+				key key;
+				chunk chunk_item;
+			}] while $offset < .sys_chunk_array_size;
+		}
+		!seek(by: 0x800);
+		backup_roots [{
+			root_address u64;
+			root_generation u64;
+			chunk_address u64;
+			chunk_generation u64;
+			extent_address u64;
+			extent_generation u64;
+			fs_address u64;
+			fs_generation u64;
+			dev_address u64;
+			dev_generation u64;
+			csum_address u64;
+			csum_generation u64;
+
+			total_bytes u64;
+			bytes_used u64;
+			num_devices u64;
+			unused1 bytes len 32;
+
+			root_level u8;
+			chunk_level u8;
+			extent_level u8;
+			fs_level u8;
+			dev_level u8;
+			csum_level u8;
+
+			unused2 bytes len 10;
+		}] len 4;
+		unused bytes len 0x235;
+	}
+}
+
+struct page {
+	!endian("little");
+	
+	scope at $offset until 16384 {
+		checksum bytes len 32;
+		fs_uuid bytes len 16;
+		logical_address u64;
+		flags u56;
+		backref u8;
+		chunk_tree_uuid bytes len 16;
+		generation u64;
+		tree_id enum i64 {
+			root_tree = 1,
+			extent_tree = 2,
+			chunk_tree = 3,
+			dev_tree = 4,
+			fs_tree = 5,
+			csum_tree = 7,
+			quota_tree = 8,
+			uuid_tree = 9,
+			free_space_tree = 10,
+		};
+		number_of_items u32;
+		level u8;
+
+		nodes switch .level {
+			0 => [key_value_pair] len .number_of_items,
+			_ => [{
+				key key;
+				block_number u64;
+				generation u64;
+			}] len .number_of_items,
+		};
+	}
+}
+
+struct key {
+	!endian("little");
+
+	object_id u64;
+	item_type enum u8 {
+		inode_item = 0x01,
+		inode_ref = 0x0c,
+		inode_extref = 0x0d,
+		xattr_item = 0x18,
+		verity_desc = 0x24,
+		verity_merkle = 0x25,
+		orphan_item = 0x30,
+		dir_log_item = 0x3c,
+		dir_log_index = 0x48,
+		dir_item = 0x54,
+		dir_index = 0x60,
+		extent_data = 0x6c,
+		extent_csum = 0x80,
+		root_item = 0x84,
+		root_backref = 0x90,
+		root_ref = 0x9c,
+		extent_item = 0xa8,
+		metadata_item = 0xa9,
+		tree_block_ref = 0xb0,
+		extent_ref_v0 = 0xb4,
+		shared_block_ref = 0xb6,
+		shared_data_ref = 0xb8,
+		block_grou_item = 0xc0,
+		dev_extent = 0xcc,
+		dev_item = 0xd8,
+		chunk_item = 0xe4,
+		string_item = 0xfd,
+	};
+	offset u64;
+}
+
+struct timestamp {
+	!endian("little");
+
+	seconds i64;
+	nanoseconds u32;
+}
+
+struct key_value_pair {
+	!endian("little");
+
+	key key;
+	data_offset u32;
+	data_size u32;
+
+	scope at 0x65 + .data_offset until 0x65 + .data_offset + .data_size {
+		data switch .key.item_type {
+			enum.inode_item => inode_item,
+			enum.inode_ref => inode_ref,
+			enum.xattr_item => dir_item,
+			enum.dir_item => [dir_item] while $offset != $scopelen,
+			enum.dir_index => dir_item,
+			enum.extent_data => extent_data,
+			enum.root_item => root_item,
+			enum.dev_extent => dev_extent,
+			enum.dev_item => dev_item,
+			enum.chunk_item => chunk_item,
+			_ => bytes len .data_size,
+		};
+	}
+}
+
+struct inode_item {
+	!endian("little");
+	
+	generation u64;
+	transid u64;
+	size u64;
+	allocated_size u64;
+	block_group u64;
+	nlink u32;
+	uid u32;
+	gid u32;
+	mode u32;
+	rdev u64;
+	flags u64;
+	sequence u64;
+	reserved bytes len 32;
+	atime timestamp;
+	ctime timestamp;
+	mtime timestamp;
+	otime timestamp;
+}
+
+struct inode_ref {
+	!endian("little");
+	
+	index_in_dir u64;
+	name_len u16;
+	name bytes len .name_len;
+}
+
+struct dir_item {
+	!endian("little");
+	
+	key key;
+	trans_id u64;
+	data_len u16;
+	name_len u16;
+	type enum u8 {
+		unknown = 0,
+		reg_file = 1,
+		dir = 2,
+		chrdev = 3,
+		blkdev = 4,
+		fifo = 5,
+		sock = 6,
+		symlink = 7,
+		xattr = 8,
+	};
+	name bytes len .name_len;
+	data bytes len .data_len;
+}
+
+struct extent_data {
+	!endian("little");
+	
+	generation u64;
+	size_of_decoded_extent u64;
+	compression u8;
+	encryption u8;
+	other_encoding u16;
+	type enum u8 {
+		inline = 0,
+		regular = 1,
+		preallocated = 2,
+	};
+	content switch .type {
+		enum.inline => bytes len $scopelen - 0x15,
+		_ => {
+			logical_address u64;
+			size_of_extent u64;
+			offset_within_extent u64;
+			logical_number_of_bytes_in_file u64;
+		},
+	};
+}
+
+struct root_item {
+	!endian("little");
+
+	inode inode_item;
+	generation u64;
+	root_dir_id u64;
+	logical_address u64;
+	byte_limit u64;
+	bytes_used u64;
+	last_snapshot u64;
+	flags u64;
+	refs u32;
+}
+
+struct dev_extent {
+	!endian("little");
+
+	chunk_tree u64;
+	chunk_object_id u64;
+	logical_address u64;
+	size_in_bytes u64;
+	chunk_tree_uuid bytes len 16;
+}
+
+struct dev_item {
+	!endian("little");
+
+	device_id u64;
+	number_of_bytes u64;
+	number_of_bytes_used u64;
+	optimal_io_align u32;
+	optimal_io_width u32;
+	minimal_io_size u32;
+	type u64;
+	generation u64;
+	start_offset u64;
+	dev_group u32;
+	seek_speed u8;
+	bandwidth u8;
+	device_uuid bytes len 16;
+	fs_uuid bytes len 16;
+}
+
+struct chunk_item {
+	!endian("little");
+
+	size_of_chunk u64;
+	root_ref u64;
+	stripe_len u64;
+	type u64;
+	optimal_io_align u32;
+	optimal_io_width u32;
+	min_io_size u32;
+	number_of_stripes u16;
+	sub_stripes u16;
+	stripes [{
+		device_id u64;
+		offset u64;
+		device_uuid bytes len 16;
+	}] len .number_of_stripes;
+}
