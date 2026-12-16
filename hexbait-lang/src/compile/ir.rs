@@ -240,23 +240,6 @@ pub struct LetStatement {
     pub expr: Expr,
 }
 
-/// A `scope` kind.
-#[derive(Debug, Clone)]
-pub enum ScopeKind {
-    /// Defines a scope by a start and an optional end offset in the current scope.
-    At {
-        /// The start offset of the scope relative to the current parent.
-        start: Expr,
-        /// The end offset of the scope relative to the current parent.
-        end: Option<Expr>,
-    },
-    /// Defines a scope by the bytes which make up the content of the scope.
-    In {
-        /// The bytes used for parsing.
-        bytes: Expr,
-    },
-}
-
 /// A declaration found in a `struct`.
 #[derive(Debug, Clone)]
 pub struct Declaration {
@@ -321,8 +304,20 @@ pub struct IfBlock {
 /// Parses the contained fields in a separate scope.
 #[derive(Debug, Clone)]
 pub struct Scope {
-    /// The kind of the scope.
-    pub kind: ScopeKind,
+    /// The start offset of the scope.
+    pub at: Option<Expr>,
+    /// The bytes that the scope is parsed in.
+    pub r#in: Option<Expr>,
+    /// The end offset of the scope.
+    ///
+    /// Cannot coexist with `len` (checked during analysis).
+    pub until: Option<Expr>,
+    /// The length of the scope.
+    ///
+    /// Cannot coexist with `until` (checked during analysis).
+    pub len: Option<Expr>,
+    /// The span representative of this scope.
+    pub span: Span,
     /// The content block of the scope.
     pub block: Block,
 }

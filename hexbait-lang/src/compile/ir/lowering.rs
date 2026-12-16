@@ -14,8 +14,8 @@ use crate::{
         ir::{
             Block, ConcatArg, DeclarationKind, EnumInfo, EnumVariant, EnumVariantKind, FileId,
             FlagsInfo, IfBlock, IfChain, LocalStructId, NamedStructRef, ParseTypeKind, Repetition,
-            ReplStatement, Scope, ScopeKind, Struct, StructContentKind, StructId, StructPath,
-            StructRef, StructRefPart,
+            ReplStatement, Scope, Struct, StructContentKind, StructId, StructPath, StructRef,
+            StructRefPart,
         },
         lexer::TokenKind,
         span::Span,
@@ -1096,22 +1096,35 @@ impl LoweringCtx<'_> {
 
     /// Lowers the given AST `scope` to IR.
     fn lower_scope(&mut self, scope: ast::Scope) -> Option<Scope> {
-        let kind = match required_field!(scope => scope_kind ? self => None) {
-            ast::ScopeKind::ScopeAt(scope_at) => {
-                let start = self.lower_expr(required_field!(scope_at => start ? self => None));
-                let end = scope_at.end().map(|end| self.lower_expr(end));
-
-                ScopeKind::At { start, end }
-            }
-            ast::ScopeKind::ScopeIn(scope_in) => {
-                let bytes = self.lower_expr(required_field!(scope_in => bytes ? self => None));
-
-                ScopeKind::In { bytes }
-            }
-        };
+        let r#in = scope
+            .scope_in()
+            .and_then(|r#in| r#in.bytes())
+            .map(|expr| self.lower_expr(expr));
+        let at = scope
+            .scope_at()
+            .and_then(|at| at.start())
+            .map(|expr| self.lower_expr(expr));
+        let until = scope
+            .scope_until()
+            .and_then(|until| until.end())
+            .map(|expr| self.lower_expr(expr));
+        let len = scope
+            .scope_len()
+            .and_then(|len| len.len())
+            .map(|expr| self.lower_expr(expr));
+        let kw = required_field!(scope => kw ? self => None);
+        let text_range = kw.text_range();
 
         Some(Scope {
-            kind,
+            r#in,
+            at,
+            until,
+            len,
+            span: Span::from_start_end(
+                text_range.start().into(),
+                text_range.end().into(),
+                self.file_id,
+            ),
             block: self.lower_block(required_field!(scope => struct_block ? self => None)),
         })
     }

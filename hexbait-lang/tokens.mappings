@@ -1,2 +1,3 @@
 ident => Identifier
 str_lit => StringLiteral
+scope => ScopeKw

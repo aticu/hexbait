@@ -3,11 +3,12 @@
 use std::fmt;
 
 use crate::{
+    Int,
     compile::{
         StructId, World,
         ir::{
-            Block, IfChain, LetStatement, ReplStatement, Scope, ScopeKind, StructContent,
-            StructContentKind, StructField,
+            Block, IfChain, LetStatement, ReplStatement, Scope, StructContent, StructContentKind,
+            StructField,
         },
     },
     eval::{
@@ -198,53 +199,93 @@ impl ParseContext<'_> {
         cursor: &mut Cursor,
         struct_ctx: &mut StructContext,
     ) -> Result<()> {
-        let (view, span) = match &scope.kind {
-            ScopeKind::At { start, end } => {
-                let span = start.span;
-                let start_expr = self.eval_expr(start, cursor, struct_ctx, Default::default())?;
+        let Scope {
+            at,
+            r#in,
+            until,
+            len,
+            span,
+            block,
+        } = scope;
 
-                let start = self.probe_seek(
-                    start_expr.kind.expect_int(),
-                    &start_expr.provenance,
-                    span,
-                    cursor,
-                    "for start of new scope",
-                )?;
+        let mut provenance = Provenance::empty();
+        let view = if let Some(r#in) = r#in {
+            let result = self.eval_expr(r#in, cursor, struct_ctx, Default::default())?;
 
-                let end = if let Some(end) = end {
-                    let end_expr = self.eval_expr(end, cursor, struct_ctx, Default::default())?;
+            View::from_bytes(result.kind.expect_bytes_take())
+        } else {
+            cursor.view().clone()
+        };
 
-                    self.probe_seek(
-                        end_expr.kind.expect_int(),
-                        &end_expr.provenance,
-                        span,
-                        cursor,
-                        "for end of new scope",
-                    )?
-                } else {
-                    cursor.view().end_offset()
-                };
+        let start = if let Some(at) = at {
+            let start_expr = self.eval_expr(at, cursor, struct_ctx, Default::default())?;
+            provenance += &start_expr.provenance;
 
-                (cursor.view().subview(start..end), span)
+            self.probe_seek(
+                start_expr.kind.expect_int(),
+                &start_expr.provenance,
+                at.span,
+                cursor,
+                "for start of new scope",
+            )?
+        } else {
+            if r#in.is_some() {
+                // for `scope in` we want to start at the beginning by default
+                RelativeOffset::ZERO
+            } else {
+                // for other scopes we start at the current offset
+                cursor.offset()
             }
-            ScopeKind::In { bytes } => {
-                let bytes_expr = self.eval_expr(bytes, cursor, struct_ctx, Default::default())?;
+        };
 
-                (
-                    View::from_bytes(bytes_expr.kind.expect_bytes_take()),
-                    bytes.span,
-                )
-            }
+        let end = if let Some(until) = until {
+            let end_expr = self.eval_expr(until, cursor, struct_ctx, Default::default())?;
+            provenance += &end_expr.provenance;
+
+            self.probe_seek(
+                end_expr.kind.expect_int(),
+                &end_expr.provenance,
+                until.span,
+                cursor,
+                "for end of new scope",
+            )?
+        } else if let Some(len) = len {
+            let len_expr = self.eval_expr(len, cursor, struct_ctx, Default::default())?;
+            provenance += &len_expr.provenance;
+
+            self.probe_seek(
+                &(Int::from(start.as_u64()) + len_expr.kind.expect_int()),
+                &len_expr.provenance,
+                len.span,
+                cursor,
+                "for length of new scope",
+            )?
+        } else {
+            view.end_offset()
+        };
+
+        if start > end {
+            return Err(self.diagnostics.new_err(
+                format!("scope start is greater than scope end: {start} > {end}"),
+                provenance,
+                *span,
+            ));
+        }
+
+        let view = if start == RelativeOffset::ZERO && end == view.end_offset() {
+            view
+        } else {
+            view.subview(start..end)
         };
 
         let mut subcursor = cursor
             .child_with_view_and_offset(view, RelativeOffset::ZERO)
             .map_err(|err| {
                 self.diagnostics
-                    .seek_err(err, &Provenance::empty(), span, "for scope")
+                    .seek_err(err, &Provenance::empty(), *span, "for scope")
             })?;
 
-        self.eval_block(&scope.block, &mut subcursor, struct_ctx)?;
+        self.eval_block(block, &mut subcursor, struct_ctx)?;
 
         Ok(())
     }

@@ -1,0 +1,42 @@
+scope {
+	a u8;
+
+	scope {
+		b u8;
+	}
+}
+
+scope at 1 {
+	c u8;
+}
+
+d {
+	!recover(at: 0);
+	scope len 1 {
+		e u8;
+		f u8;
+	}
+};
+
+g {
+	!recover(at: 0);
+	h u8;
+	scope until 1 {
+		i u8;
+	}
+};
+
+j {
+	!recover(at: 0);
+	scope in <02 03 04> at 1 len 1 {
+		k u8;
+		l u8;
+	}
+};
+
+m {
+	n u8;
+	scope in <02 03 04> {
+		o u8;
+	}
+};

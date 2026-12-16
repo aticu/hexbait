@@ -140,29 +140,20 @@ fn scope(p: &mut Parser) {
         p.with_unconsuming_recovery(TokenKind::LBrace, |p| {
             p.expect(TokenKind::ScopeKw);
 
-            p.node(|p| match p.peek_contextual_kw() {
-                Some("at") => {
-                    p.bump();
-
-                    expr(p);
-                    if p.at_contextual_kw("until") {
+            for (kw, kind) in [
+                ("in", NodeKind::ScopeIn),
+                ("at", NodeKind::ScopeAt),
+                ("until", NodeKind::ScopeUntil),
+                ("len", NodeKind::ScopeLen),
+            ] {
+                if p.peek_contextual_kw() == Some(kw) {
+                    p.node(|p| {
                         p.bump();
                         expr(p);
-                    }
-                    NodeKind::ScopeAt
+                        kind
+                    });
                 }
-                Some("in") => {
-                    p.bump();
-
-                    expr(p);
-                    NodeKind::ScopeIn
-                }
-                _ => {
-                    p.expect_error(&["`at`", "`in`"]);
-                    p.recover();
-                    NodeKind::Error
-                }
-            });
+            }
         });
         struct_block(p);
 

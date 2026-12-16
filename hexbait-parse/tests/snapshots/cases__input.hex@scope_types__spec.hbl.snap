@@ -1,0 +1,82 @@
+---
+source: hexbait-parse/tests/cases.rs
+expression: "\n=== Spec ===\nscope {\n\ta u8;\n\n\tscope {\n\t\tb u8;\n\t}\n}\n\nscope at 1 {\n\tc u8;\n}\n\nd {\n\t!recover(at: 0);\n\tscope len 1 {\n\t\te u8;\n\t\tf u8;\n\t}\n};\n\ng {\n\t!recover(at: 0);\n\th u8;\n\tscope until 1 {\n\t\ti u8;\n\t}\n};\n\nj {\n\t!recover(at: 0);\n\tscope in <02 03 04> at 1 len 1 {\n\t\tk u8;\n\t\tl u8;\n\t}\n};\n\nm {\n\tn u8;\n\tscope in <02 03 04> {\n\t\to u8;\n\t}\n};\n\n\n=== Hex ===\n00 01\n"
+input_file: hexbait-parse/tests/cases/scope_types/spec.hbl
+---
+{
+  "value": {
+    "value": {
+      "a": {
+        "value": 0,
+        "provenance": "0..=0"
+      },
+      "b": {
+        "value": 1,
+        "provenance": "1..=1"
+      },
+      "c": {
+        "value": 1,
+        "provenance": "1..=1"
+      },
+      "d": {
+        "value": {
+          "e": {
+            "value": 0,
+            "provenance": "0..=0"
+          },
+          "_failure0": "view is too short"
+        },
+        "provenance": "0..=0"
+      },
+      "g": {
+        "value": {
+          "h": {
+            "value": 0,
+            "provenance": "0..=0"
+          },
+          "_failure1": "view is too short"
+        },
+        "provenance": "0..=0"
+      },
+      "j": {
+        "value": {
+          "k": {
+            "value": 3,
+            "provenance": ""
+          },
+          "_failure2": "view is too short"
+        },
+        "provenance": ""
+      },
+      "m": {
+        "value": {
+          "n": {
+            "value": 0,
+            "provenance": "0..=0"
+          },
+          "o": {
+            "value": 2,
+            "provenance": ""
+          }
+        },
+        "provenance": "0..=0"
+      }
+    },
+    "provenance": "0..=1"
+  },
+  "errors": [
+    {
+      "message": "view is too short",
+      "provenance": "1..=1"
+    },
+    {
+      "message": "view is too short",
+      "provenance": "1..=1"
+    },
+    {
+      "message": "view is too short",
+      "provenance": ""
+    }
+  ],
+  "warnings": []
+}

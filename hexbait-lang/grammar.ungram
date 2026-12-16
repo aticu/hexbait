@@ -91,20 +91,23 @@ StructField =
 // The exact semantics of the scope depend on the scope kind, but within the scope the parser will start at offset 0 within the scope.
 // Reading past the end of the scope from within it will result in an error.
 Scope =
-  'scope' ScopeKind StructBlock
+  kw:'scope' ScopeIn? ScopeAt? ScopeUntil? ScopeLen? StructBlock
 
-// The different kinds of scopes.
-ScopeKind =
-  ScopeAt
-| ScopeIn
-
-// The scope starts at the offset `start` in the current scope and optionally ends at the offset `end` in the current scope.
-ScopeAt =
-  'at' start:Expr ('until' end:Expr)?
-
-// The parser continues parsing in the value of the bytes expression as a sub-scope at the offset `0`.
+// The parser continues parsing in the value of the bytes expression as a sub-scope.
 ScopeIn =
   'in' bytes:Expr
+
+// The scope starts at the offset `start` (`$offset` if absent).
+ScopeAt =
+  'at' start:Expr
+
+// The scope ends at the offset `end`.
+ScopeUntil =
+  'until' end:Expr
+
+// The scope ends after `len` bytes.
+ScopeLen =
+  'len' len:Expr
 
 // If the `condition` is true, `then_block` is parsed.
 // Otherwise the optional `else` part is parsed (if present).

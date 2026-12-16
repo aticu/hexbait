@@ -35,13 +35,14 @@ File@0..6389
       Scope@67..2303
         ScopeKw@67..72 "scope"
         Whitespace@72..73 " "
-        ScopeAt@73..104
+        ScopeAt@73..83
           Identifier@73..75 "at"
           Whitespace@75..76 " "
           Metavar@76..83
             Dollar@76..77 "$"
             Identifier@77..83 "offset"
-          Whitespace@83..84 " "
+        Whitespace@83..84 " "
+        ScopeUntil@84..104
           Identifier@84..89 "until"
           Whitespace@89..90 " "
           InfixExpr@90..104
@@ -652,13 +653,14 @@ File@0..6389
           Scope@1574..1734
             ScopeKw@1574..1579 "scope"
             Whitespace@1579..1580 " "
-            ScopeAt@1580..1628
+            ScopeAt@1580..1590
               Identifier@1580..1582 "at"
               Whitespace@1582..1583 " "
               Metavar@1583..1590
                 Dollar@1583..1584 "$"
                 Identifier@1584..1590 "offset"
-              Whitespace@1590..1591 " "
+            Whitespace@1590..1591 " "
+            ScopeUntil@1591..1628
               Identifier@1591..1596 "until"
               Whitespace@1596..1597 " "
               InfixExpr@1597..1628
@@ -962,13 +964,14 @@ File@0..6389
       Scope@2344..2928
         ScopeKw@2344..2349 "scope"
         Whitespace@2349..2350 " "
-        ScopeAt@2350..2372
+        ScopeAt@2350..2360
           Identifier@2350..2352 "at"
           Whitespace@2352..2353 " "
           Metavar@2353..2360
             Dollar@2353..2354 "$"
             Identifier@2354..2360 "offset"
-          Whitespace@2360..2361 " "
+        Whitespace@2360..2361 " "
+        ScopeUntil@2361..2372
           Identifier@2361..2366 "until"
           Whitespace@2366..2367 " "
           Atom@2367..2372
@@ -1600,7 +1603,7 @@ File@0..6389
       Scope@3791..4283
         ScopeKw@3791..3796 "scope"
         Whitespace@3796..3797 " "
-        ScopeAt@3797..3858
+        ScopeAt@3797..3819
           Identifier@3797..3799 "at"
           Whitespace@3799..3800 " "
           InfixExpr@3800..3819
@@ -1614,7 +1617,8 @@ File@0..6389
               Dot@3807..3808 "."
               BareField@3808..3819
                 Identifier@3808..3819 "data_offset"
-          Whitespace@3819..3820 " "
+        Whitespace@3819..3820 " "
+        ScopeUntil@3820..3858
           Identifier@3820..3825 "until"
           Whitespace@3825..3826 " "
           InfixExpr@3826..3858

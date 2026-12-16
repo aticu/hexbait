@@ -149,12 +149,14 @@ pub enum NodeKind {
     ElseBlock,
 
     // Scope definitions
-    /// The kind of a scope.
-    ScopeKind,
-    /// The scope parses at a given location in the current scope.
-    ScopeAt,
     /// The scope parses in a given bytes value.
     ScopeIn,
+    /// The scope starts at the given offset.
+    ScopeAt,
+    /// The scope ends at the given offset.
+    ScopeUntil,
+    /// The scope has at the given length.
+    ScopeLen,
 
     // Declarations
     /// A declaration of endianness like `!endian le`.

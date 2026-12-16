@@ -4,23 +4,25 @@ expression: "scope xyz;\na u8;\n"
 input_file: hexbait-lang/tests/parser-cases/scope_no_brace.hbl
 ---
 File@0..17
-  Scope@0..17
+  Scope@0..16
     ScopeKw@0..5 "scope"
     Whitespace@5..6 " "
-    Error@6..16
-      Error@6..16
+    StructBlock@6..16
+      StructField@6..10
         Identifier@6..9 "xyz"
+        Error@9..9
         Semicolon@9..10 ";"
-        Whitespace@10..11 "\n"
+      Whitespace@10..11 "\n"
+      StructField@11..16
         Identifier@11..12 "a"
         Whitespace@12..13 " "
-        Identifier@13..15 "u8"
+        NamedParseType@13..15
+          Identifier@13..15 "u8"
         Semicolon@15..16 ";"
-    Whitespace@16..17 "\n"
-    StructBlock@17..17
+  Whitespace@16..17 "\n"
 
 --- diagnostics ---
-error: expected `at` or `in`
+error: expected `{`
   ┌─ scope_no_brace.hbl:1:7
   │
 1 │ scope xyz;
@@ -28,7 +30,15 @@ error: expected `at` or `in`
 2 │ a u8;
 
 
-error: expected `{`
+error: expected an identifier, `{`, `[`, `bytes` or `switch`
+  ┌─ scope_no_brace.hbl:1:10
+  │
+1 │ scope xyz;
+  │          ^ found unexpected token `;`
+2 │ a u8;
+
+
+error: expected `}`
   ┌─ scope_no_brace.hbl:3:1
   │
 2 │ a u8;

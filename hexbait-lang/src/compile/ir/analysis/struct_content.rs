@@ -4,7 +4,7 @@ use crate::compile::{
     Diagnostic, Span,
     diagnostics::Label,
     ir::{
-        Block, IfChain, LetStatement, Scope, ScopeKind, Spanned, StructContent, StructContentKind,
+        Block, IfChain, LetStatement, Scope, Spanned, StructContent, StructContentKind,
         StructField, Symbol,
         analysis::{
             AnalysisCtx, EndiannessState, Env,
@@ -198,28 +198,49 @@ impl Env<'_> {
 
     /// Checks the given scope.
     fn check_scope(&mut self, ctx: &mut AnalysisCtx, scope: &Scope) {
-        match &scope.kind {
-            ScopeKind::At { start, end } => {
-                self.check_int(ctx, start, "expected scope start to be an integer");
+        let Scope {
+            at,
+            r#in,
+            until,
+            len,
+            span: _,
+            block,
+        } = scope;
 
-                if let Some(end) = end {
-                    self.check_int(ctx, end, "expected scope end to be an integer");
-                }
-            }
-            ScopeKind::In { bytes } => {
-                let bytes_ty = self.check_expr(ctx, bytes, &ExtraExprCtx::none());
-
-                if !matches!(&bytes_ty.kind, TyKind::Bytes) {
-                    ctx.ty_err(
-                        "expected bytes type as argument to `scope in`",
-                        &bytes_ty,
-                        bytes.span,
-                    );
-                }
-            }
+        if let Some(until) = until
+            && let Some(len) = len
+        {
+            ctx.add_diagnostic(
+                Diagnostic::error(
+                    "cannot specify both scope end and length",
+                    Label::new("redundant specification", until.span),
+                )
+                .with_label(Label::new("also specified here", len.span)),
+            );
         }
 
-        for content in &scope.block.content {
+        if let Some(at) = at {
+            self.check_int(ctx, at, "expected scope start to be an integer");
+        }
+        if let Some(r#in) = r#in {
+            let bytes_ty = self.check_expr(ctx, r#in, &ExtraExprCtx::none());
+
+            if !matches!(&bytes_ty.kind, TyKind::Bytes) {
+                ctx.ty_err(
+                    "expected bytes type as argument to `scope in`",
+                    &bytes_ty,
+                    r#in.span,
+                );
+            }
+        }
+        if let Some(until) = until {
+            self.check_int(ctx, until, "expected scope end to be an integer");
+        }
+        if let Some(len) = len {
+            self.check_int(ctx, len, "expected scope length to be an integer");
+        }
+
+        for content in &block.content {
             self.check_struct_content(ctx, content);
         }
     }
