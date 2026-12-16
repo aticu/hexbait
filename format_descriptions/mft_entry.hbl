@@ -78,7 +78,7 @@ scope in ._parse_buf {
         let _size = peek(u32 at $offset + 4);
         !recover(at: $offset + ._size);
 
-        scope at $offset until $offset + ._size {
+        scope len ._size {
             type enum u32 {
                 STANDARD_INFORMATION = 0x10,
                 ATTRIBUTE_LIST = 0x20,

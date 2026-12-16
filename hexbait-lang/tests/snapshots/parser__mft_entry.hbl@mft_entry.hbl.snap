@@ -1,9 +1,9 @@
 ---
 source: hexbait-lang/tests/parser.rs
-expression: "!endian(\"little\");\n\n// assume an entry size of 1024 without knowing anything\n!recover(at: 1024);\n\nstruct header {\n    !endian(\"little\");\n    \n    magic bytes = \"FILE\";\n    fixup_value_offset u16;\n    num_fixup_values u16;\n    log_sequence_number u64;\n    sequence_number u16;\n    reference_count u16;\n    first_attribute u16;\n    entry_flags flags u16 {\n        IN_USE = 0x0001,\n        IS_DIRECTORY = 0x0002,\n        IN_EXTEND = 0x0004,\n        IS_VIEW_INDEX = 0x0008,\n    };\n    used_entry_size u32;\n    total_entry_size u32;\n    base_record_file_reference file_reference;\n    first_attribute_identifier u16;\n\n    !seek(to: 44);\n    entry_index u32;\n}\n\nheader header;\n\n!assert(.header.first_attribute < .header.used_entry_size);\n!assert(.header.used_entry_size <= .header.total_entry_size);\n!assert(.header.total_entry_size % 512 == 0);\n!assert(.header.num_fixup_values == (.header.total_entry_size / 512) + 1);\n\n// entry sizes larger than 4096 are very uncommon\n!warn_if(.header.total_entry_size > 4096, message: \"uncommon header size\");\n\n// now that we know the actual entry size, we can recover more precisely\n!recover(at: .header.total_entry_size);\n\n!seek(to: .header.total_entry_size);\n\nlet fixup_value = peek(bytes len 2 at .header.fixup_value_offset);\nlet fixup_values = peek([bytes len 2] len .header.num_fixup_values - 1 at .header.fixup_value_offset + 2);\n\n// check that the fixup values are correct\nscope at 0 until .header.total_entry_size {\n    _chunks [{\n        !seek(by: 510);\n        fixup_bytes bytes len 2;\n\n        !warn_if(.fixup_bytes != $parent.fixup_value, message: \"fixup value mismatch\");\n    }] len .header.total_entry_size / 512;\n}\n\n// assemble the entry with applied fixup values\n// this is a hack that hard-codes an entry length of 1024, but works with the currently implemented features\n!assert(.header.total_entry_size == 1024);\nscope at 0 until .header.total_entry_size {\n    _first_chunk bytes len 510;\n    let _first_fixup = peek(bytes len 2 at .header.fixup_value_offset + 2);\n    !seek(by: 2);\n    _second_chunk bytes len 510;\n    let _second_fixup = peek(bytes len 2 at .header.fixup_value_offset + 4);\n    let _parse_buf = concat(._first_chunk, ._first_fixup, ._second_chunk, ._second_fixup);\n}\n\nscope in ._parse_buf {\n    !seek(to: .header.first_attribute);\n    attributes [{\n        // attributes are 8 byte aligned\n        !align(8);\n\n        // parse the size first, so the scope and recovery can be defined\n        let _size = peek(u32 at $offset + 4);\n        !recover(at: $offset + ._size);\n\n        scope at $offset until $offset + ._size {\n            type enum u32 {\n                STANDARD_INFORMATION = 0x10,\n                ATTRIBUTE_LIST = 0x20,\n                FILE_NAME = 0x30,\n                OBJECT_ID = 0x40,\n                SECURITY_DESCRIPTOR = 0x50,\n                VOLUME_NAME = 0x60,\n                VOLUME_INFORMATION = 0x70,\n                DATA = 0x80,\n                INDEX_ROOT = 0x90,\n                INDEX_ALLOCATION = 0xa0,\n                BITMAP = 0xb0,\n                REPARSE_POINT = 0xc0,\n                EA_INFORMATION = 0xd0,\n                EA = 0xe0,\n                PROPERTY_SET = 0xf0,\n                LOGGED_UTILITY_STREAM = 0x100,\n                USER_DEFINED = 0x1000..=0xfffffffe,\n                END_OF_ATTRIBUTES = 0xffffffff\n            };\n            size u32;\n            nonresident u8;\n            name_size u8;\n            name_offset u16;\n            let name = peek(bytes len .name_size * 2 at .name_offset);\n            attribute_data_flags flags u16 {\n                COMPRESSED = 0x0001,\n                ENCRYPTED = 0x4000,\n                SPARSE = 0x8000,\n            };\n            attribute_identifier u16;\n\n            content switch .nonresident {\n                0 => {\n                    data_size u32;\n                    data_offset u16;\n                    indexed_flag u8;\n                    padding bytes = <00>;\n\n                    scope at .data_offset until .data_offset + .data_size {\n                        content switch $parent.type {\n                            enum.STANDARD_INFORMATION => {\n                                creation_time u64;\n                                modification_time u64;\n                                changed_time u64;\n                                access_time u64;\n                                file_attribute_flags flags u32 {\n                                    READONLY = 0x00000001,\n                                    HIDDEN = 0x00000002,\n                                    SYSTEM = 0x00000004,\n                                    VOLUME = 0x00000008,\n                                    DIRECTORY = 0x00000010,\n                                    ARCHIVE = 0x00000020,\n                                    DEVICE = 0x00000040,\n                                    NORMAL = 0x00000080,\n                                    TEMPORARY = 0x00000100,\n                                    SPARSE_FILE = 0x00000200,\n                                    REPARSE_POINT = 0x00000400,\n                                    COMPRESSED = 0x00000800,\n                                    OFFLINE = 0x00001000,\n                                    NOT_CONTENT_INDEXED = 0x00002000,\n                                    ENCRYPTED = 0x00004000,\n                                    VIRTUAL = 0x00010000,\n                                    INDEX_VIEW = 0x20000000,\n                                };\n                                maximum_number_of_versions u32;\n                                version_number u32;\n                                class_identifier u32;\n\n                                // some $STANDARD_INFORMATION attributes are 48 bytes and some 72 bytes\n                                if $parent.data_size > 48 {\n                                    owner_identifier u32;\n                                    security_descriptor_identifier u32;\n                                    quota_charged u64;\n                                    update_sequence_number u64;\n                                }\n                            },\n                            enum.FILE_NAME => file_name_attribute,\n                            enum.INDEX_ROOT => index_root_attribute,\n                            _ => bytes len .data_size,\n                        };\n                    }\n                },\n                _ => {\n                    first_virtual_cluster_number u64;\n                    last_virtual_cluster_number u64;\n                    data_runs_offset u16;\n                    compression_unit_size u16;\n                    padding bytes = <00 00 00 00>;\n                    allocated_data_size u64;\n                    data_size u64;\n                    valid_data_size u64;\n                    if .compression_unit_size > 0 {\n                        total_allocated_size u64;\n                    }\n\n                    !seek(to: .data_runs_offset);\n                    data_runs [{\n                        _counts_byte u8;\n\n                        let num_blocks_bytes = ._counts_byte & 0xf;\n                        let block_num_bytes = (._counts_byte >> 4) & 0xf;\n\n                        num_blocks u(.num_blocks_bytes * 8);\n                        block_num i(.block_num_bytes * 8);\n                    }] while peek(u8) != 0;\n                },\n            };\n        }\n        !seek(by: .size);\n    }] while peek(bytes len 4) != <ff ff ff ff>;\n}\n\nstruct file_reference {\n    !endian(\"little\");\n    \n    entry_index u48;\n    sequence_number u16;\n}\n\nstruct file_name_attribute {\n    !endian(\"little\");\n\n    parent_file_reference file_reference;\n    creation_time u64;\n    modification_time u64;\n    changed_time u64;\n    access_time u64;\n    allocated_file_size u64;\n    file_size u64;\n    file_attribute_flags flags u32 {\n        READONLY = 0x00000001,\n        HIDDEN = 0x00000002,\n        SYSTEM = 0x00000004,\n        VOLUME = 0x00000008,\n        DIRECTORY = 0x00000010,\n        ARCHIVE = 0x00000020,\n        DEVICE = 0x00000040,\n        NORMAL = 0x00000080,\n        TEMPORARY = 0x00000100,\n        SPARSE_FILE = 0x00000200,\n        REPARSE_POINT = 0x00000400,\n        COMPRESSED = 0x00000800,\n        OFFLINE = 0x00001000,\n        NOT_CONTENT_INDEXED = 0x00002000,\n        ENCRYPTED = 0x00004000,\n        VIRTUAL = 0x00010000,\n        INDEX_VIEW = 0x20000000,\n    };\n    extended_data u32;\n    name_string_size u8;\n    namespace enum u8 {\n        POSIX = 0,\n        FILE_NAME_NTFS = 1,\n        FILE_NAME_DOS = 2,\n        DOS_WINDOWS = 3,\n    };\n    name bytes len .name_string_size * 2;\n}\n\nstruct index_root_attribute {\n    !endian(\"little\");\n\n    attribute_type u32;\n    collation_type u32;\n    index_entry_size u32;\n    index_entry_number_of_cluster_blocks u32;\n    index_node_header {\n        index_values_offset u32;\n        index_node_size u32;\n        allocated_index_node_size u32;\n        index_node_flags flags u32 {\n            BRANCH = 0x00000001,\n        };\n    };\n}\n"
+expression: "!endian(\"little\");\n\n// assume an entry size of 1024 without knowing anything\n!recover(at: 1024);\n\nstruct header {\n    !endian(\"little\");\n    \n    magic bytes = \"FILE\";\n    fixup_value_offset u16;\n    num_fixup_values u16;\n    log_sequence_number u64;\n    sequence_number u16;\n    reference_count u16;\n    first_attribute u16;\n    entry_flags flags u16 {\n        IN_USE = 0x0001,\n        IS_DIRECTORY = 0x0002,\n        IN_EXTEND = 0x0004,\n        IS_VIEW_INDEX = 0x0008,\n    };\n    used_entry_size u32;\n    total_entry_size u32;\n    base_record_file_reference file_reference;\n    first_attribute_identifier u16;\n\n    !seek(to: 44);\n    entry_index u32;\n}\n\nheader header;\n\n!assert(.header.first_attribute < .header.used_entry_size);\n!assert(.header.used_entry_size <= .header.total_entry_size);\n!assert(.header.total_entry_size % 512 == 0);\n!assert(.header.num_fixup_values == (.header.total_entry_size / 512) + 1);\n\n// entry sizes larger than 4096 are very uncommon\n!warn_if(.header.total_entry_size > 4096, message: \"uncommon header size\");\n\n// now that we know the actual entry size, we can recover more precisely\n!recover(at: .header.total_entry_size);\n\n!seek(to: .header.total_entry_size);\n\nlet fixup_value = peek(bytes len 2 at .header.fixup_value_offset);\nlet fixup_values = peek([bytes len 2] len .header.num_fixup_values - 1 at .header.fixup_value_offset + 2);\n\n// check that the fixup values are correct\nscope at 0 until .header.total_entry_size {\n    _chunks [{\n        !seek(by: 510);\n        fixup_bytes bytes len 2;\n\n        !warn_if(.fixup_bytes != $parent.fixup_value, message: \"fixup value mismatch\");\n    }] len .header.total_entry_size / 512;\n}\n\n// assemble the entry with applied fixup values\n// this is a hack that hard-codes an entry length of 1024, but works with the currently implemented features\n!assert(.header.total_entry_size == 1024);\nscope at 0 until .header.total_entry_size {\n    _first_chunk bytes len 510;\n    let _first_fixup = peek(bytes len 2 at .header.fixup_value_offset + 2);\n    !seek(by: 2);\n    _second_chunk bytes len 510;\n    let _second_fixup = peek(bytes len 2 at .header.fixup_value_offset + 4);\n    let _parse_buf = concat(._first_chunk, ._first_fixup, ._second_chunk, ._second_fixup);\n}\n\nscope in ._parse_buf {\n    !seek(to: .header.first_attribute);\n    attributes [{\n        // attributes are 8 byte aligned\n        !align(8);\n\n        // parse the size first, so the scope and recovery can be defined\n        let _size = peek(u32 at $offset + 4);\n        !recover(at: $offset + ._size);\n\n        scope len ._size {\n            type enum u32 {\n                STANDARD_INFORMATION = 0x10,\n                ATTRIBUTE_LIST = 0x20,\n                FILE_NAME = 0x30,\n                OBJECT_ID = 0x40,\n                SECURITY_DESCRIPTOR = 0x50,\n                VOLUME_NAME = 0x60,\n                VOLUME_INFORMATION = 0x70,\n                DATA = 0x80,\n                INDEX_ROOT = 0x90,\n                INDEX_ALLOCATION = 0xa0,\n                BITMAP = 0xb0,\n                REPARSE_POINT = 0xc0,\n                EA_INFORMATION = 0xd0,\n                EA = 0xe0,\n                PROPERTY_SET = 0xf0,\n                LOGGED_UTILITY_STREAM = 0x100,\n                USER_DEFINED = 0x1000..=0xfffffffe,\n                END_OF_ATTRIBUTES = 0xffffffff\n            };\n            size u32;\n            nonresident u8;\n            name_size u8;\n            name_offset u16;\n            let name = peek(bytes len .name_size * 2 at .name_offset);\n            attribute_data_flags flags u16 {\n                COMPRESSED = 0x0001,\n                ENCRYPTED = 0x4000,\n                SPARSE = 0x8000,\n            };\n            attribute_identifier u16;\n\n            content switch .nonresident {\n                0 => {\n                    data_size u32;\n                    data_offset u16;\n                    indexed_flag u8;\n                    padding bytes = <00>;\n\n                    scope at .data_offset until .data_offset + .data_size {\n                        content switch $parent.type {\n                            enum.STANDARD_INFORMATION => {\n                                creation_time u64;\n                                modification_time u64;\n                                changed_time u64;\n                                access_time u64;\n                                file_attribute_flags flags u32 {\n                                    READONLY = 0x00000001,\n                                    HIDDEN = 0x00000002,\n                                    SYSTEM = 0x00000004,\n                                    VOLUME = 0x00000008,\n                                    DIRECTORY = 0x00000010,\n                                    ARCHIVE = 0x00000020,\n                                    DEVICE = 0x00000040,\n                                    NORMAL = 0x00000080,\n                                    TEMPORARY = 0x00000100,\n                                    SPARSE_FILE = 0x00000200,\n                                    REPARSE_POINT = 0x00000400,\n                                    COMPRESSED = 0x00000800,\n                                    OFFLINE = 0x00001000,\n                                    NOT_CONTENT_INDEXED = 0x00002000,\n                                    ENCRYPTED = 0x00004000,\n                                    VIRTUAL = 0x00010000,\n                                    INDEX_VIEW = 0x20000000,\n                                };\n                                maximum_number_of_versions u32;\n                                version_number u32;\n                                class_identifier u32;\n\n                                // some $STANDARD_INFORMATION attributes are 48 bytes and some 72 bytes\n                                if $parent.data_size > 48 {\n                                    owner_identifier u32;\n                                    security_descriptor_identifier u32;\n                                    quota_charged u64;\n                                    update_sequence_number u64;\n                                }\n                            },\n                            enum.FILE_NAME => file_name_attribute,\n                            enum.INDEX_ROOT => index_root_attribute,\n                            _ => bytes len .data_size,\n                        };\n                    }\n                },\n                _ => {\n                    first_virtual_cluster_number u64;\n                    last_virtual_cluster_number u64;\n                    data_runs_offset u16;\n                    compression_unit_size u16;\n                    padding bytes = <00 00 00 00>;\n                    allocated_data_size u64;\n                    data_size u64;\n                    valid_data_size u64;\n                    if .compression_unit_size > 0 {\n                        total_allocated_size u64;\n                    }\n\n                    !seek(to: .data_runs_offset);\n                    data_runs [{\n                        _counts_byte u8;\n\n                        let num_blocks_bytes = ._counts_byte & 0xf;\n                        let block_num_bytes = (._counts_byte >> 4) & 0xf;\n\n                        num_blocks u(.num_blocks_bytes * 8);\n                        block_num i(.block_num_bytes * 8);\n                    }] while peek(u8) != 0;\n                },\n            };\n        }\n        !seek(by: .size);\n    }] while peek(bytes len 4) != <ff ff ff ff>;\n}\n\nstruct file_reference {\n    !endian(\"little\");\n    \n    entry_index u48;\n    sequence_number u16;\n}\n\nstruct file_name_attribute {\n    !endian(\"little\");\n\n    parent_file_reference file_reference;\n    creation_time u64;\n    modification_time u64;\n    changed_time u64;\n    access_time u64;\n    allocated_file_size u64;\n    file_size u64;\n    file_attribute_flags flags u32 {\n        READONLY = 0x00000001,\n        HIDDEN = 0x00000002,\n        SYSTEM = 0x00000004,\n        VOLUME = 0x00000008,\n        DIRECTORY = 0x00000010,\n        ARCHIVE = 0x00000020,\n        DEVICE = 0x00000040,\n        NORMAL = 0x00000080,\n        TEMPORARY = 0x00000100,\n        SPARSE_FILE = 0x00000200,\n        REPARSE_POINT = 0x00000400,\n        COMPRESSED = 0x00000800,\n        OFFLINE = 0x00001000,\n        NOT_CONTENT_INDEXED = 0x00002000,\n        ENCRYPTED = 0x00004000,\n        VIRTUAL = 0x00010000,\n        INDEX_VIEW = 0x20000000,\n    };\n    extended_data u32;\n    name_string_size u8;\n    namespace enum u8 {\n        POSIX = 0,\n        FILE_NAME_NTFS = 1,\n        FILE_NAME_DOS = 2,\n        DOS_WINDOWS = 3,\n    };\n    name bytes len .name_string_size * 2;\n}\n\nstruct index_root_attribute {\n    !endian(\"little\");\n\n    attribute_type u32;\n    collation_type u32;\n    index_entry_size u32;\n    index_entry_number_of_cluster_blocks u32;\n    index_node_header {\n        index_values_offset u32;\n        index_node_size u32;\n        allocated_index_node_size u32;\n        index_node_flags flags u32 {\n            BRANCH = 0x00000001,\n        };\n    };\n}\n"
 input_file: format_descriptions/mft_entry.hbl
 ---
-File@0..8950
+File@0..8927
   EndiannessDeclaration@0..18
     ExclamationMark@0..1 "!"
     Identifier@1..7 "endian"
@@ -819,7 +819,7 @@ File@0..8950
       Whitespace@2233..2234 "\n"
       RBrace@2234..2235 "}"
   Whitespace@2235..2237 "\n\n"
-  Scope@2237..7415
+  Scope@2237..7392
     ScopeKw@2237..2242 "scope"
     Whitespace@2242..2243 " "
     ScopeIn@2243..2257
@@ -830,7 +830,7 @@ File@0..8950
         BareField@2247..2257
           Identifier@2247..2257 "_parse_buf"
     Whitespace@2257..2258 " "
-    StructBlock@2258..7415
+    StructBlock@2258..7392
       LBrace@2258..2259 "{"
       Whitespace@2259..2264 "\n    "
       SeekToDeclaration@2264..2299
@@ -851,13 +851,13 @@ File@0..8950
         RParen@2297..2298 ")"
         Semicolon@2298..2299 ";"
       Whitespace@2299..2304 "\n    "
-      StructField@2304..7413
+      StructField@2304..7390
         Identifier@2304..2314 "attributes"
         Whitespace@2314..2315 " "
-        RepeatParseType@2315..7412
+        RepeatParseType@2315..7389
           LBracket@2315..2316 "["
-          AnonymousStructParseType@2316..7370
-            StructBlock@2316..7370
+          AnonymousStructParseType@2316..7347
+            StructBlock@2316..7347
               LBrace@2316..2317 "{"
               Whitespace@2317..2326 "\n        "
               LineComment@2326..2359 "// attributes are 8 b ..."
@@ -923,1568 +923,1553 @@ File@0..8950
                 RParen@2536..2537 ")"
                 Semicolon@2537..2538 ";"
               Whitespace@2538..2548 "\n\n        "
-              Scope@2548..7338
+              Scope@2548..7315
                 ScopeKw@2548..2553 "scope"
                 Whitespace@2553..2554 " "
-                ScopeAt@2554..2564
-                  Identifier@2554..2556 "at"
-                  Whitespace@2556..2557 " "
-                  Metavar@2557..2564
-                    Dollar@2557..2558 "$"
-                    Identifier@2558..2564 "offset"
+                ScopeLen@2554..2564
+                  Identifier@2554..2557 "len"
+                  Whitespace@2557..2558 " "
+                  FieldAccess@2558..2564
+                    Dot@2558..2559 "."
+                    BareField@2559..2564
+                      Identifier@2559..2564 "_size"
                 Whitespace@2564..2565 " "
-                ScopeUntil@2565..2587
-                  Identifier@2565..2570 "until"
-                  Whitespace@2570..2571 " "
-                  InfixExpr@2571..2587
-                    Metavar@2571..2578
-                      Dollar@2571..2572 "$"
-                      Identifier@2572..2578 "offset"
-                    Whitespace@2578..2579 " "
-                    Op@2579..2580
-                      Plus@2579..2580 "+"
-                    Whitespace@2580..2581 " "
-                    FieldAccess@2581..2587
-                      Dot@2581..2582 "."
-                      BareField@2582..2587
-                        Identifier@2582..2587 "_size"
-                Whitespace@2587..2588 " "
-                StructBlock@2588..7338
-                  LBrace@2588..2589 "{"
-                  Whitespace@2589..2602 "\n            "
-                  StructField@2602..3330
-                    Identifier@2602..2606 "type"
-                    Whitespace@2606..2607 " "
-                    EnumParseType@2607..3329
-                      EnumKw@2607..2611 "enum"
-                      Whitespace@2611..2612 " "
-                      NamedParseType@2612..2615
-                        Identifier@2612..2615 "u32"
-                      Whitespace@2615..2616 " "
-                      LBrace@2616..2617 "{"
-                      Whitespace@2617..2634 "\n                "
-                      EnumParseTypeArm@2634..2662
-                        Identifier@2634..2654 "STANDARD_INFORMATION"
-                        Whitespace@2654..2655 " "
-                        Equals@2655..2656 "="
-                        Whitespace@2656..2657 " "
-                        Atom@2657..2661
-                          HexadecimalIntegerLiteral@2657..2661 "0x10"
-                        Comma@2661..2662 ","
-                      Whitespace@2662..2679 "\n                "
-                      EnumParseTypeArm@2679..2701
-                        Identifier@2679..2693 "ATTRIBUTE_LIST"
-                        Whitespace@2693..2694 " "
-                        Equals@2694..2695 "="
-                        Whitespace@2695..2696 " "
-                        Atom@2696..2700
-                          HexadecimalIntegerLiteral@2696..2700 "0x20"
-                        Comma@2700..2701 ","
-                      Whitespace@2701..2718 "\n                "
-                      EnumParseTypeArm@2718..2735
-                        Identifier@2718..2727 "FILE_NAME"
-                        Whitespace@2727..2728 " "
-                        Equals@2728..2729 "="
-                        Whitespace@2729..2730 " "
-                        Atom@2730..2734
-                          HexadecimalIntegerLiteral@2730..2734 "0x30"
-                        Comma@2734..2735 ","
-                      Whitespace@2735..2752 "\n                "
-                      EnumParseTypeArm@2752..2769
-                        Identifier@2752..2761 "OBJECT_ID"
-                        Whitespace@2761..2762 " "
-                        Equals@2762..2763 "="
-                        Whitespace@2763..2764 " "
-                        Atom@2764..2768
-                          HexadecimalIntegerLiteral@2764..2768 "0x40"
-                        Comma@2768..2769 ","
-                      Whitespace@2769..2786 "\n                "
-                      EnumParseTypeArm@2786..2813
-                        Identifier@2786..2805 "SECURITY_DESCRIPTOR"
-                        Whitespace@2805..2806 " "
-                        Equals@2806..2807 "="
-                        Whitespace@2807..2808 " "
-                        Atom@2808..2812
-                          HexadecimalIntegerLiteral@2808..2812 "0x50"
-                        Comma@2812..2813 ","
-                      Whitespace@2813..2830 "\n                "
-                      EnumParseTypeArm@2830..2849
-                        Identifier@2830..2841 "VOLUME_NAME"
-                        Whitespace@2841..2842 " "
-                        Equals@2842..2843 "="
-                        Whitespace@2843..2844 " "
-                        Atom@2844..2848
-                          HexadecimalIntegerLiteral@2844..2848 "0x60"
-                        Comma@2848..2849 ","
-                      Whitespace@2849..2866 "\n                "
-                      EnumParseTypeArm@2866..2892
-                        Identifier@2866..2884 "VOLUME_INFORMATION"
-                        Whitespace@2884..2885 " "
-                        Equals@2885..2886 "="
-                        Whitespace@2886..2887 " "
-                        Atom@2887..2891
-                          HexadecimalIntegerLiteral@2887..2891 "0x70"
-                        Comma@2891..2892 ","
-                      Whitespace@2892..2909 "\n                "
-                      EnumParseTypeArm@2909..2921
-                        Identifier@2909..2913 "DATA"
-                        Whitespace@2913..2914 " "
-                        Equals@2914..2915 "="
-                        Whitespace@2915..2916 " "
-                        Atom@2916..2920
-                          HexadecimalIntegerLiteral@2916..2920 "0x80"
-                        Comma@2920..2921 ","
-                      Whitespace@2921..2938 "\n                "
-                      EnumParseTypeArm@2938..2956
-                        Identifier@2938..2948 "INDEX_ROOT"
-                        Whitespace@2948..2949 " "
-                        Equals@2949..2950 "="
-                        Whitespace@2950..2951 " "
-                        Atom@2951..2955
-                          HexadecimalIntegerLiteral@2951..2955 "0x90"
-                        Comma@2955..2956 ","
-                      Whitespace@2956..2973 "\n                "
-                      EnumParseTypeArm@2973..2997
-                        Identifier@2973..2989 "INDEX_ALLOCATION"
-                        Whitespace@2989..2990 " "
-                        Equals@2990..2991 "="
-                        Whitespace@2991..2992 " "
-                        Atom@2992..2996
-                          HexadecimalIntegerLiteral@2992..2996 "0xa0"
-                        Comma@2996..2997 ","
-                      Whitespace@2997..3014 "\n                "
-                      EnumParseTypeArm@3014..3028
-                        Identifier@3014..3020 "BITMAP"
-                        Whitespace@3020..3021 " "
-                        Equals@3021..3022 "="
-                        Whitespace@3022..3023 " "
-                        Atom@3023..3027
-                          HexadecimalIntegerLiteral@3023..3027 "0xb0"
-                        Comma@3027..3028 ","
-                      Whitespace@3028..3045 "\n                "
-                      EnumParseTypeArm@3045..3066
-                        Identifier@3045..3058 "REPARSE_POINT"
-                        Whitespace@3058..3059 " "
-                        Equals@3059..3060 "="
-                        Whitespace@3060..3061 " "
-                        Atom@3061..3065
-                          HexadecimalIntegerLiteral@3061..3065 "0xc0"
-                        Comma@3065..3066 ","
-                      Whitespace@3066..3083 "\n                "
-                      EnumParseTypeArm@3083..3105
-                        Identifier@3083..3097 "EA_INFORMATION"
-                        Whitespace@3097..3098 " "
-                        Equals@3098..3099 "="
-                        Whitespace@3099..3100 " "
-                        Atom@3100..3104
-                          HexadecimalIntegerLiteral@3100..3104 "0xd0"
-                        Comma@3104..3105 ","
-                      Whitespace@3105..3122 "\n                "
-                      EnumParseTypeArm@3122..3132
-                        Identifier@3122..3124 "EA"
-                        Whitespace@3124..3125 " "
-                        Equals@3125..3126 "="
-                        Whitespace@3126..3127 " "
-                        Atom@3127..3131
-                          HexadecimalIntegerLiteral@3127..3131 "0xe0"
-                        Comma@3131..3132 ","
-                      Whitespace@3132..3149 "\n                "
-                      EnumParseTypeArm@3149..3169
-                        Identifier@3149..3161 "PROPERTY_SET"
-                        Whitespace@3161..3162 " "
-                        Equals@3162..3163 "="
-                        Whitespace@3163..3164 " "
-                        Atom@3164..3168
-                          HexadecimalIntegerLiteral@3164..3168 "0xf0"
-                        Comma@3168..3169 ","
-                      Whitespace@3169..3186 "\n                "
-                      EnumParseTypeArm@3186..3216
-                        Identifier@3186..3207 "LOGGED_UTILITY_STREAM"
-                        Whitespace@3207..3208 " "
-                        Equals@3208..3209 "="
-                        Whitespace@3209..3210 " "
-                        Atom@3210..3215
-                          HexadecimalIntegerLiteral@3210..3215 "0x100"
-                        Comma@3215..3216 ","
-                      Whitespace@3216..3233 "\n                "
-                      EnumParseTypeArm@3233..3268
-                        Identifier@3233..3245 "USER_DEFINED"
-                        Whitespace@3245..3246 " "
-                        Equals@3246..3247 "="
-                        Whitespace@3247..3248 " "
-                        Atom@3248..3254
-                          HexadecimalIntegerLiteral@3248..3254 "0x1000"
-                        Dot@3254..3255 "."
-                        Dot@3255..3256 "."
-                        Equals@3256..3257 "="
-                        Atom@3257..3267
-                          HexadecimalIntegerLiteral@3257..3267 "0xfffffffe"
-                        Comma@3267..3268 ","
-                      Whitespace@3268..3285 "\n                "
-                      EnumParseTypeArm@3285..3315
-                        Identifier@3285..3302 "END_OF_ATTRIBUTES"
-                        Whitespace@3302..3303 " "
-                        Equals@3303..3304 "="
-                        Whitespace@3304..3305 " "
-                        Atom@3305..3315
-                          HexadecimalIntegerLiteral@3305..3315 "0xffffffff"
-                      Whitespace@3315..3328 "\n            "
-                      RBrace@3328..3329 "}"
-                    Semicolon@3329..3330 ";"
-                  Whitespace@3330..3343 "\n            "
-                  StructField@3343..3352
-                    Identifier@3343..3347 "size"
-                    Whitespace@3347..3348 " "
-                    NamedParseType@3348..3351
-                      Identifier@3348..3351 "u32"
-                    Semicolon@3351..3352 ";"
-                  Whitespace@3352..3365 "\n            "
-                  StructField@3365..3380
-                    Identifier@3365..3376 "nonresident"
-                    Whitespace@3376..3377 " "
-                    NamedParseType@3377..3379
-                      Identifier@3377..3379 "u8"
-                    Semicolon@3379..3380 ";"
-                  Whitespace@3380..3393 "\n            "
-                  StructField@3393..3406
-                    Identifier@3393..3402 "name_size"
-                    Whitespace@3402..3403 " "
-                    NamedParseType@3403..3405
-                      Identifier@3403..3405 "u8"
-                    Semicolon@3405..3406 ";"
-                  Whitespace@3406..3419 "\n            "
-                  StructField@3419..3435
-                    Identifier@3419..3430 "name_offset"
-                    Whitespace@3430..3431 " "
-                    NamedParseType@3431..3434
-                      Identifier@3431..3434 "u16"
-                    Semicolon@3434..3435 ";"
-                  Whitespace@3435..3448 "\n            "
-                  LetStatement@3448..3506
-                    LetKw@3448..3451 "let"
-                    Whitespace@3451..3452 " "
-                    Identifier@3452..3456 "name"
-                    Whitespace@3456..3457 " "
-                    Equals@3457..3458 "="
-                    Whitespace@3458..3459 " "
-                    PeekExpr@3459..3505
-                      PeekKw@3459..3463 "peek"
-                      LParen@3463..3464 "("
-                      BytesParseType@3464..3488
-                        BytesKw@3464..3469 "bytes"
-                        Whitespace@3469..3470 " "
-                        RepeatLenDecl@3470..3488
-                          Identifier@3470..3473 "len"
-                          Whitespace@3473..3474 " "
-                          InfixExpr@3474..3488
-                            FieldAccess@3474..3484
-                              Dot@3474..3475 "."
-                              BareField@3475..3484
-                                Identifier@3475..3484 "name_size"
-                            Whitespace@3484..3485 " "
-                            Op@3485..3486
-                              Star@3485..3486 "*"
-                            Whitespace@3486..3487 " "
-                            Atom@3487..3488
-                              DecimalIntegerLiteral@3487..3488 "2"
-                      Whitespace@3488..3489 " "
-                      Identifier@3489..3491 "at"
-                      Whitespace@3491..3492 " "
-                      FieldAccess@3492..3504
-                        Dot@3492..3493 "."
-                        BareField@3493..3504
-                          Identifier@3493..3504 "name_offset"
-                      RParen@3504..3505 ")"
-                    Semicolon@3505..3506 ";"
-                  Whitespace@3506..3519 "\n            "
-                  StructField@3519..3672
-                    Identifier@3519..3539 "attribute_data_flags"
-                    Whitespace@3539..3540 " "
-                    FlagsParseType@3540..3671
-                      Identifier@3540..3545 "flags"
-                      Whitespace@3545..3546 " "
-                      NamedParseType@3546..3549
-                        Identifier@3546..3549 "u16"
-                      Whitespace@3549..3550 " "
-                      LBrace@3550..3551 "{"
-                      Whitespace@3551..3568 "\n                "
-                      FlagsParseTypeArm@3568..3588
-                        Identifier@3568..3578 "COMPRESSED"
-                        Whitespace@3578..3579 " "
-                        Equals@3579..3580 "="
-                        Whitespace@3580..3581 " "
-                        FlagsParseTypeRawArm@3581..3587
-                          Atom@3581..3587
-                            HexadecimalIntegerLiteral@3581..3587 "0x0001"
-                        Comma@3587..3588 ","
-                      Whitespace@3588..3605 "\n                "
-                      FlagsParseTypeArm@3605..3624
-                        Identifier@3605..3614 "ENCRYPTED"
-                        Whitespace@3614..3615 " "
-                        Equals@3615..3616 "="
-                        Whitespace@3616..3617 " "
-                        FlagsParseTypeRawArm@3617..3623
-                          Atom@3617..3623
-                            HexadecimalIntegerLiteral@3617..3623 "0x4000"
-                        Comma@3623..3624 ","
-                      Whitespace@3624..3641 "\n                "
-                      FlagsParseTypeArm@3641..3657
-                        Identifier@3641..3647 "SPARSE"
-                        Whitespace@3647..3648 " "
-                        Equals@3648..3649 "="
-                        Whitespace@3649..3650 " "
-                        FlagsParseTypeRawArm@3650..3656
-                          Atom@3650..3656
-                            HexadecimalIntegerLiteral@3650..3656 "0x8000"
-                        Comma@3656..3657 ","
-                      Whitespace@3657..3670 "\n            "
-                      RBrace@3670..3671 "}"
-                    Semicolon@3671..3672 ";"
-                  Whitespace@3672..3685 "\n            "
-                  StructField@3685..3710
-                    Identifier@3685..3705 "attribute_identifier"
-                    Whitespace@3705..3706 " "
-                    NamedParseType@3706..3709
-                      Identifier@3706..3709 "u16"
-                    Semicolon@3709..3710 ";"
-                  Whitespace@3710..3724 "\n\n            "
-                  StructField@3724..7328
-                    Identifier@3724..3731 "content"
-                    Whitespace@3731..3732 " "
-                    SwitchParseType@3732..7327
-                      SwitchKw@3732..3738 "switch"
-                      Whitespace@3738..3739 " "
-                      FieldAccess@3739..3751
-                        Dot@3739..3740 "."
-                        BareField@3740..3751
-                          Identifier@3740..3751 "nonresident"
-                      Whitespace@3751..3752 " "
-                      LBrace@3752..3753 "{"
-                      Whitespace@3753..3770 "\n                "
-                      SwitchParseTypeArm@3770..6346
-                        Atom@3770..3771
-                          DecimalIntegerLiteral@3770..3771 "0"
-                        Whitespace@3771..3772 " "
-                        Equals@3772..3773 "="
-                        RAngle@3773..3774 ">"
-                        Whitespace@3774..3775 " "
-                        AnonymousStructParseType@3775..6345
-                          StructBlock@3775..6345
-                            LBrace@3775..3776 "{"
-                            Whitespace@3776..3797 "\n                    "
-                            StructField@3797..3811
-                              Identifier@3797..3806 "data_size"
-                              Whitespace@3806..3807 " "
-                              NamedParseType@3807..3810
-                                Identifier@3807..3810 "u32"
-                              Semicolon@3810..3811 ";"
-                            Whitespace@3811..3832 "\n                    "
-                            StructField@3832..3848
-                              Identifier@3832..3843 "data_offset"
-                              Whitespace@3843..3844 " "
-                              NamedParseType@3844..3847
-                                Identifier@3844..3847 "u16"
-                              Semicolon@3847..3848 ";"
-                            Whitespace@3848..3869 "\n                    "
-                            StructField@3869..3885
-                              Identifier@3869..3881 "indexed_flag"
-                              Whitespace@3881..3882 " "
-                              NamedParseType@3882..3884
-                                Identifier@3882..3884 "u8"
-                              Semicolon@3884..3885 ";"
-                            Whitespace@3885..3906 "\n                    "
-                            StructField@3906..3927
-                              Identifier@3906..3913 "padding"
-                              Whitespace@3913..3914 " "
-                              BytesParseType@3914..3919
-                                BytesKw@3914..3919 "bytes"
-                              Whitespace@3919..3920 " "
-                              Equals@3920..3921 "="
-                              Whitespace@3921..3922 " "
-                              ByteConcat@3922..3926
-                                LAngle@3922..3923 "<"
-                                DecimalIntegerLiteral@3923..3925 "00"
-                                RAngle@3925..3926 ">"
-                              Semicolon@3926..3927 ";"
-                            Whitespace@3927..3949 "\n\n                    "
-                            Scope@3949..6327
-                              ScopeKw@3949..3954 "scope"
-                              Whitespace@3954..3955 " "
-                              ScopeAt@3955..3970
-                                Identifier@3955..3957 "at"
-                                Whitespace@3957..3958 " "
-                                FieldAccess@3958..3970
-                                  Dot@3958..3959 "."
-                                  BareField@3959..3970
-                                    Identifier@3959..3970 "data_offset"
-                              Whitespace@3970..3971 " "
-                              ScopeUntil@3971..4002
-                                Identifier@3971..3976 "until"
-                                Whitespace@3976..3977 " "
-                                InfixExpr@3977..4002
-                                  FieldAccess@3977..3989
-                                    Dot@3977..3978 "."
-                                    BareField@3978..3989
-                                      Identifier@3978..3989 "data_offset"
-                                  Whitespace@3989..3990 " "
-                                  Op@3990..3991
-                                    Plus@3990..3991 "+"
-                                  Whitespace@3991..3992 " "
-                                  FieldAccess@3992..4002
-                                    Dot@3992..3993 "."
-                                    BareField@3993..4002
-                                      Identifier@3993..4002 "data_size"
-                              Whitespace@4002..4003 " "
-                              StructBlock@4003..6327
-                                LBrace@4003..4004 "{"
-                                Whitespace@4004..4029 "\n                     ..."
-                                StructField@4029..6305
-                                  Identifier@4029..4036 "content"
-                                  Whitespace@4036..4037 " "
-                                  SwitchParseType@4037..6304
-                                    SwitchKw@4037..4043 "switch"
-                                    Whitespace@4043..4044 " "
-                                    FieldAccess@4044..4056
-                                      Metavar@4044..4051
-                                        Dollar@4044..4045 "$"
-                                        Identifier@4045..4051 "parent"
-                                      Dot@4051..4052 "."
-                                      BareField@4052..4056
-                                        Identifier@4052..4056 "type"
-                                    Whitespace@4056..4057 " "
-                                    LBrace@4057..4058 "{"
-                                    Whitespace@4058..4087 "\n                     ..."
-                                    SwitchParseTypeArm@4087..6087
-                                      EnumValue@4087..4112
-                                        EnumKw@4087..4091 "enum"
-                                        Dot@4091..4092 "."
-                                        Identifier@4092..4112 "STANDARD_INFORMATION"
-                                      Whitespace@4112..4113 " "
-                                      Equals@4113..4114 "="
-                                      RAngle@4114..4115 ">"
-                                      Whitespace@4115..4116 " "
-                                      AnonymousStructParseType@4116..6086
-                                        StructBlock@4116..6086
-                                          LBrace@4116..4117 "{"
-                                          Whitespace@4117..4150 "\n                     ..."
-                                          StructField@4150..4168
-                                            Identifier@4150..4163 "creation_time"
-                                            Whitespace@4163..4164 " "
-                                            NamedParseType@4164..4167
-                                              Identifier@4164..4167 "u64"
-                                            Semicolon@4167..4168 ";"
-                                          Whitespace@4168..4201 "\n                     ..."
-                                          StructField@4201..4223
-                                            Identifier@4201..4218 "modification_time"
-                                            Whitespace@4218..4219 " "
-                                            NamedParseType@4219..4222
-                                              Identifier@4219..4222 "u64"
-                                            Semicolon@4222..4223 ";"
-                                          Whitespace@4223..4256 "\n                     ..."
-                                          StructField@4256..4273
-                                            Identifier@4256..4268 "changed_time"
-                                            Whitespace@4268..4269 " "
-                                            NamedParseType@4269..4272
-                                              Identifier@4269..4272 "u64"
-                                            Semicolon@4272..4273 ";"
-                                          Whitespace@4273..4306 "\n                     ..."
-                                          StructField@4306..4322
-                                            Identifier@4306..4317 "access_time"
-                                            Whitespace@4317..4318 " "
-                                            NamedParseType@4318..4321
-                                              Identifier@4318..4321 "u64"
-                                            Semicolon@4321..4322 ";"
-                                          Whitespace@4322..4355 "\n                     ..."
-                                          StructField@4355..5438
-                                            Identifier@4355..4375 "file_attribute_flags"
-                                            Whitespace@4375..4376 " "
-                                            FlagsParseType@4376..5437
-                                              Identifier@4376..4381 "flags"
-                                              Whitespace@4381..4382 " "
-                                              NamedParseType@4382..4385
-                                                Identifier@4382..4385 "u32"
-                                              Whitespace@4385..4386 " "
-                                              LBrace@4386..4387 "{"
-                                              Whitespace@4387..4424 "\n                     ..."
-                                              FlagsParseTypeArm@4424..4446
-                                                Identifier@4424..4432 "READONLY"
-                                                Whitespace@4432..4433 " "
-                                                Equals@4433..4434 "="
-                                                Whitespace@4434..4435 " "
-                                                FlagsParseTypeRawArm@4435..4445
-                                                  Atom@4435..4445
-                                                    HexadecimalIntegerLiteral@4435..4445 "0x00000001"
-                                                Comma@4445..4446 ","
-                                              Whitespace@4446..4483 "\n                     ..."
-                                              FlagsParseTypeArm@4483..4503
-                                                Identifier@4483..4489 "HIDDEN"
-                                                Whitespace@4489..4490 " "
-                                                Equals@4490..4491 "="
-                                                Whitespace@4491..4492 " "
-                                                FlagsParseTypeRawArm@4492..4502
-                                                  Atom@4492..4502
-                                                    HexadecimalIntegerLiteral@4492..4502 "0x00000002"
-                                                Comma@4502..4503 ","
-                                              Whitespace@4503..4540 "\n                     ..."
-                                              FlagsParseTypeArm@4540..4560
-                                                Identifier@4540..4546 "SYSTEM"
-                                                Whitespace@4546..4547 " "
-                                                Equals@4547..4548 "="
-                                                Whitespace@4548..4549 " "
-                                                FlagsParseTypeRawArm@4549..4559
-                                                  Atom@4549..4559
-                                                    HexadecimalIntegerLiteral@4549..4559 "0x00000004"
-                                                Comma@4559..4560 ","
-                                              Whitespace@4560..4597 "\n                     ..."
-                                              FlagsParseTypeArm@4597..4617
-                                                Identifier@4597..4603 "VOLUME"
-                                                Whitespace@4603..4604 " "
-                                                Equals@4604..4605 "="
-                                                Whitespace@4605..4606 " "
-                                                FlagsParseTypeRawArm@4606..4616
-                                                  Atom@4606..4616
-                                                    HexadecimalIntegerLiteral@4606..4616 "0x00000008"
-                                                Comma@4616..4617 ","
-                                              Whitespace@4617..4654 "\n                     ..."
-                                              FlagsParseTypeArm@4654..4677
-                                                Identifier@4654..4663 "DIRECTORY"
-                                                Whitespace@4663..4664 " "
-                                                Equals@4664..4665 "="
-                                                Whitespace@4665..4666 " "
-                                                FlagsParseTypeRawArm@4666..4676
-                                                  Atom@4666..4676
-                                                    HexadecimalIntegerLiteral@4666..4676 "0x00000010"
-                                                Comma@4676..4677 ","
-                                              Whitespace@4677..4714 "\n                     ..."
-                                              FlagsParseTypeArm@4714..4735
-                                                Identifier@4714..4721 "ARCHIVE"
-                                                Whitespace@4721..4722 " "
-                                                Equals@4722..4723 "="
-                                                Whitespace@4723..4724 " "
-                                                FlagsParseTypeRawArm@4724..4734
-                                                  Atom@4724..4734
-                                                    HexadecimalIntegerLiteral@4724..4734 "0x00000020"
-                                                Comma@4734..4735 ","
-                                              Whitespace@4735..4772 "\n                     ..."
-                                              FlagsParseTypeArm@4772..4792
-                                                Identifier@4772..4778 "DEVICE"
-                                                Whitespace@4778..4779 " "
-                                                Equals@4779..4780 "="
-                                                Whitespace@4780..4781 " "
-                                                FlagsParseTypeRawArm@4781..4791
-                                                  Atom@4781..4791
-                                                    HexadecimalIntegerLiteral@4781..4791 "0x00000040"
-                                                Comma@4791..4792 ","
-                                              Whitespace@4792..4829 "\n                     ..."
-                                              FlagsParseTypeArm@4829..4849
-                                                Identifier@4829..4835 "NORMAL"
-                                                Whitespace@4835..4836 " "
-                                                Equals@4836..4837 "="
-                                                Whitespace@4837..4838 " "
-                                                FlagsParseTypeRawArm@4838..4848
-                                                  Atom@4838..4848
-                                                    HexadecimalIntegerLiteral@4838..4848 "0x00000080"
-                                                Comma@4848..4849 ","
-                                              Whitespace@4849..4886 "\n                     ..."
-                                              FlagsParseTypeArm@4886..4909
-                                                Identifier@4886..4895 "TEMPORARY"
-                                                Whitespace@4895..4896 " "
-                                                Equals@4896..4897 "="
-                                                Whitespace@4897..4898 " "
-                                                FlagsParseTypeRawArm@4898..4908
-                                                  Atom@4898..4908
-                                                    HexadecimalIntegerLiteral@4898..4908 "0x00000100"
-                                                Comma@4908..4909 ","
-                                              Whitespace@4909..4946 "\n                     ..."
-                                              FlagsParseTypeArm@4946..4971
-                                                Identifier@4946..4957 "SPARSE_FILE"
-                                                Whitespace@4957..4958 " "
-                                                Equals@4958..4959 "="
-                                                Whitespace@4959..4960 " "
-                                                FlagsParseTypeRawArm@4960..4970
-                                                  Atom@4960..4970
-                                                    HexadecimalIntegerLiteral@4960..4970 "0x00000200"
-                                                Comma@4970..4971 ","
-                                              Whitespace@4971..5008 "\n                     ..."
-                                              FlagsParseTypeArm@5008..5035
-                                                Identifier@5008..5021 "REPARSE_POINT"
-                                                Whitespace@5021..5022 " "
-                                                Equals@5022..5023 "="
-                                                Whitespace@5023..5024 " "
-                                                FlagsParseTypeRawArm@5024..5034
-                                                  Atom@5024..5034
-                                                    HexadecimalIntegerLiteral@5024..5034 "0x00000400"
-                                                Comma@5034..5035 ","
-                                              Whitespace@5035..5072 "\n                     ..."
-                                              FlagsParseTypeArm@5072..5096
-                                                Identifier@5072..5082 "COMPRESSED"
-                                                Whitespace@5082..5083 " "
-                                                Equals@5083..5084 "="
-                                                Whitespace@5084..5085 " "
-                                                FlagsParseTypeRawArm@5085..5095
-                                                  Atom@5085..5095
-                                                    HexadecimalIntegerLiteral@5085..5095 "0x00000800"
-                                                Comma@5095..5096 ","
-                                              Whitespace@5096..5133 "\n                     ..."
-                                              FlagsParseTypeArm@5133..5154
-                                                Identifier@5133..5140 "OFFLINE"
-                                                Whitespace@5140..5141 " "
-                                                Equals@5141..5142 "="
-                                                Whitespace@5142..5143 " "
-                                                FlagsParseTypeRawArm@5143..5153
-                                                  Atom@5143..5153
-                                                    HexadecimalIntegerLiteral@5143..5153 "0x00001000"
-                                                Comma@5153..5154 ","
-                                              Whitespace@5154..5191 "\n                     ..."
-                                              FlagsParseTypeArm@5191..5224
-                                                Identifier@5191..5210 "NOT_CONTENT_INDEXED"
-                                                Whitespace@5210..5211 " "
-                                                Equals@5211..5212 "="
-                                                Whitespace@5212..5213 " "
-                                                FlagsParseTypeRawArm@5213..5223
-                                                  Atom@5213..5223
-                                                    HexadecimalIntegerLiteral@5213..5223 "0x00002000"
-                                                Comma@5223..5224 ","
-                                              Whitespace@5224..5261 "\n                     ..."
-                                              FlagsParseTypeArm@5261..5284
-                                                Identifier@5261..5270 "ENCRYPTED"
-                                                Whitespace@5270..5271 " "
-                                                Equals@5271..5272 "="
-                                                Whitespace@5272..5273 " "
-                                                FlagsParseTypeRawArm@5273..5283
-                                                  Atom@5273..5283
-                                                    HexadecimalIntegerLiteral@5273..5283 "0x00004000"
-                                                Comma@5283..5284 ","
-                                              Whitespace@5284..5321 "\n                     ..."
-                                              FlagsParseTypeArm@5321..5342
-                                                Identifier@5321..5328 "VIRTUAL"
-                                                Whitespace@5328..5329 " "
-                                                Equals@5329..5330 "="
-                                                Whitespace@5330..5331 " "
-                                                FlagsParseTypeRawArm@5331..5341
-                                                  Atom@5331..5341
-                                                    HexadecimalIntegerLiteral@5331..5341 "0x00010000"
-                                                Comma@5341..5342 ","
-                                              Whitespace@5342..5379 "\n                     ..."
-                                              FlagsParseTypeArm@5379..5403
-                                                Identifier@5379..5389 "INDEX_VIEW"
-                                                Whitespace@5389..5390 " "
-                                                Equals@5390..5391 "="
-                                                Whitespace@5391..5392 " "
-                                                FlagsParseTypeRawArm@5392..5402
-                                                  Atom@5392..5402
-                                                    HexadecimalIntegerLiteral@5392..5402 "0x20000000"
-                                                Comma@5402..5403 ","
-                                              Whitespace@5403..5436 "\n                     ..."
-                                              RBrace@5436..5437 "}"
-                                            Semicolon@5437..5438 ";"
-                                          Whitespace@5438..5471 "\n                     ..."
-                                          StructField@5471..5502
-                                            Identifier@5471..5497 "maximum_number_of_ver ..."
-                                            Whitespace@5497..5498 " "
-                                            NamedParseType@5498..5501
-                                              Identifier@5498..5501 "u32"
-                                            Semicolon@5501..5502 ";"
-                                          Whitespace@5502..5535 "\n                     ..."
-                                          StructField@5535..5554
-                                            Identifier@5535..5549 "version_number"
-                                            Whitespace@5549..5550 " "
-                                            NamedParseType@5550..5553
-                                              Identifier@5550..5553 "u32"
-                                            Semicolon@5553..5554 ";"
-                                          Whitespace@5554..5587 "\n                     ..."
-                                          StructField@5587..5608
-                                            Identifier@5587..5603 "class_identifier"
-                                            Whitespace@5603..5604 " "
-                                            NamedParseType@5604..5607
-                                              Identifier@5604..5607 "u32"
-                                            Semicolon@5607..5608 ";"
-                                          Whitespace@5608..5642 "\n\n                    ..."
-                                          LineComment@5642..5714 "// some $STANDARD_INF ..."
-                                          Whitespace@5714..5746 "                      ..."
-                                          IfChain@5746..6056
-                                            IfKw@5746..5748 "if"
+                StructBlock@2565..7315
+                  LBrace@2565..2566 "{"
+                  Whitespace@2566..2579 "\n            "
+                  StructField@2579..3307
+                    Identifier@2579..2583 "type"
+                    Whitespace@2583..2584 " "
+                    EnumParseType@2584..3306
+                      EnumKw@2584..2588 "enum"
+                      Whitespace@2588..2589 " "
+                      NamedParseType@2589..2592
+                        Identifier@2589..2592 "u32"
+                      Whitespace@2592..2593 " "
+                      LBrace@2593..2594 "{"
+                      Whitespace@2594..2611 "\n                "
+                      EnumParseTypeArm@2611..2639
+                        Identifier@2611..2631 "STANDARD_INFORMATION"
+                        Whitespace@2631..2632 " "
+                        Equals@2632..2633 "="
+                        Whitespace@2633..2634 " "
+                        Atom@2634..2638
+                          HexadecimalIntegerLiteral@2634..2638 "0x10"
+                        Comma@2638..2639 ","
+                      Whitespace@2639..2656 "\n                "
+                      EnumParseTypeArm@2656..2678
+                        Identifier@2656..2670 "ATTRIBUTE_LIST"
+                        Whitespace@2670..2671 " "
+                        Equals@2671..2672 "="
+                        Whitespace@2672..2673 " "
+                        Atom@2673..2677
+                          HexadecimalIntegerLiteral@2673..2677 "0x20"
+                        Comma@2677..2678 ","
+                      Whitespace@2678..2695 "\n                "
+                      EnumParseTypeArm@2695..2712
+                        Identifier@2695..2704 "FILE_NAME"
+                        Whitespace@2704..2705 " "
+                        Equals@2705..2706 "="
+                        Whitespace@2706..2707 " "
+                        Atom@2707..2711
+                          HexadecimalIntegerLiteral@2707..2711 "0x30"
+                        Comma@2711..2712 ","
+                      Whitespace@2712..2729 "\n                "
+                      EnumParseTypeArm@2729..2746
+                        Identifier@2729..2738 "OBJECT_ID"
+                        Whitespace@2738..2739 " "
+                        Equals@2739..2740 "="
+                        Whitespace@2740..2741 " "
+                        Atom@2741..2745
+                          HexadecimalIntegerLiteral@2741..2745 "0x40"
+                        Comma@2745..2746 ","
+                      Whitespace@2746..2763 "\n                "
+                      EnumParseTypeArm@2763..2790
+                        Identifier@2763..2782 "SECURITY_DESCRIPTOR"
+                        Whitespace@2782..2783 " "
+                        Equals@2783..2784 "="
+                        Whitespace@2784..2785 " "
+                        Atom@2785..2789
+                          HexadecimalIntegerLiteral@2785..2789 "0x50"
+                        Comma@2789..2790 ","
+                      Whitespace@2790..2807 "\n                "
+                      EnumParseTypeArm@2807..2826
+                        Identifier@2807..2818 "VOLUME_NAME"
+                        Whitespace@2818..2819 " "
+                        Equals@2819..2820 "="
+                        Whitespace@2820..2821 " "
+                        Atom@2821..2825
+                          HexadecimalIntegerLiteral@2821..2825 "0x60"
+                        Comma@2825..2826 ","
+                      Whitespace@2826..2843 "\n                "
+                      EnumParseTypeArm@2843..2869
+                        Identifier@2843..2861 "VOLUME_INFORMATION"
+                        Whitespace@2861..2862 " "
+                        Equals@2862..2863 "="
+                        Whitespace@2863..2864 " "
+                        Atom@2864..2868
+                          HexadecimalIntegerLiteral@2864..2868 "0x70"
+                        Comma@2868..2869 ","
+                      Whitespace@2869..2886 "\n                "
+                      EnumParseTypeArm@2886..2898
+                        Identifier@2886..2890 "DATA"
+                        Whitespace@2890..2891 " "
+                        Equals@2891..2892 "="
+                        Whitespace@2892..2893 " "
+                        Atom@2893..2897
+                          HexadecimalIntegerLiteral@2893..2897 "0x80"
+                        Comma@2897..2898 ","
+                      Whitespace@2898..2915 "\n                "
+                      EnumParseTypeArm@2915..2933
+                        Identifier@2915..2925 "INDEX_ROOT"
+                        Whitespace@2925..2926 " "
+                        Equals@2926..2927 "="
+                        Whitespace@2927..2928 " "
+                        Atom@2928..2932
+                          HexadecimalIntegerLiteral@2928..2932 "0x90"
+                        Comma@2932..2933 ","
+                      Whitespace@2933..2950 "\n                "
+                      EnumParseTypeArm@2950..2974
+                        Identifier@2950..2966 "INDEX_ALLOCATION"
+                        Whitespace@2966..2967 " "
+                        Equals@2967..2968 "="
+                        Whitespace@2968..2969 " "
+                        Atom@2969..2973
+                          HexadecimalIntegerLiteral@2969..2973 "0xa0"
+                        Comma@2973..2974 ","
+                      Whitespace@2974..2991 "\n                "
+                      EnumParseTypeArm@2991..3005
+                        Identifier@2991..2997 "BITMAP"
+                        Whitespace@2997..2998 " "
+                        Equals@2998..2999 "="
+                        Whitespace@2999..3000 " "
+                        Atom@3000..3004
+                          HexadecimalIntegerLiteral@3000..3004 "0xb0"
+                        Comma@3004..3005 ","
+                      Whitespace@3005..3022 "\n                "
+                      EnumParseTypeArm@3022..3043
+                        Identifier@3022..3035 "REPARSE_POINT"
+                        Whitespace@3035..3036 " "
+                        Equals@3036..3037 "="
+                        Whitespace@3037..3038 " "
+                        Atom@3038..3042
+                          HexadecimalIntegerLiteral@3038..3042 "0xc0"
+                        Comma@3042..3043 ","
+                      Whitespace@3043..3060 "\n                "
+                      EnumParseTypeArm@3060..3082
+                        Identifier@3060..3074 "EA_INFORMATION"
+                        Whitespace@3074..3075 " "
+                        Equals@3075..3076 "="
+                        Whitespace@3076..3077 " "
+                        Atom@3077..3081
+                          HexadecimalIntegerLiteral@3077..3081 "0xd0"
+                        Comma@3081..3082 ","
+                      Whitespace@3082..3099 "\n                "
+                      EnumParseTypeArm@3099..3109
+                        Identifier@3099..3101 "EA"
+                        Whitespace@3101..3102 " "
+                        Equals@3102..3103 "="
+                        Whitespace@3103..3104 " "
+                        Atom@3104..3108
+                          HexadecimalIntegerLiteral@3104..3108 "0xe0"
+                        Comma@3108..3109 ","
+                      Whitespace@3109..3126 "\n                "
+                      EnumParseTypeArm@3126..3146
+                        Identifier@3126..3138 "PROPERTY_SET"
+                        Whitespace@3138..3139 " "
+                        Equals@3139..3140 "="
+                        Whitespace@3140..3141 " "
+                        Atom@3141..3145
+                          HexadecimalIntegerLiteral@3141..3145 "0xf0"
+                        Comma@3145..3146 ","
+                      Whitespace@3146..3163 "\n                "
+                      EnumParseTypeArm@3163..3193
+                        Identifier@3163..3184 "LOGGED_UTILITY_STREAM"
+                        Whitespace@3184..3185 " "
+                        Equals@3185..3186 "="
+                        Whitespace@3186..3187 " "
+                        Atom@3187..3192
+                          HexadecimalIntegerLiteral@3187..3192 "0x100"
+                        Comma@3192..3193 ","
+                      Whitespace@3193..3210 "\n                "
+                      EnumParseTypeArm@3210..3245
+                        Identifier@3210..3222 "USER_DEFINED"
+                        Whitespace@3222..3223 " "
+                        Equals@3223..3224 "="
+                        Whitespace@3224..3225 " "
+                        Atom@3225..3231
+                          HexadecimalIntegerLiteral@3225..3231 "0x1000"
+                        Dot@3231..3232 "."
+                        Dot@3232..3233 "."
+                        Equals@3233..3234 "="
+                        Atom@3234..3244
+                          HexadecimalIntegerLiteral@3234..3244 "0xfffffffe"
+                        Comma@3244..3245 ","
+                      Whitespace@3245..3262 "\n                "
+                      EnumParseTypeArm@3262..3292
+                        Identifier@3262..3279 "END_OF_ATTRIBUTES"
+                        Whitespace@3279..3280 " "
+                        Equals@3280..3281 "="
+                        Whitespace@3281..3282 " "
+                        Atom@3282..3292
+                          HexadecimalIntegerLiteral@3282..3292 "0xffffffff"
+                      Whitespace@3292..3305 "\n            "
+                      RBrace@3305..3306 "}"
+                    Semicolon@3306..3307 ";"
+                  Whitespace@3307..3320 "\n            "
+                  StructField@3320..3329
+                    Identifier@3320..3324 "size"
+                    Whitespace@3324..3325 " "
+                    NamedParseType@3325..3328
+                      Identifier@3325..3328 "u32"
+                    Semicolon@3328..3329 ";"
+                  Whitespace@3329..3342 "\n            "
+                  StructField@3342..3357
+                    Identifier@3342..3353 "nonresident"
+                    Whitespace@3353..3354 " "
+                    NamedParseType@3354..3356
+                      Identifier@3354..3356 "u8"
+                    Semicolon@3356..3357 ";"
+                  Whitespace@3357..3370 "\n            "
+                  StructField@3370..3383
+                    Identifier@3370..3379 "name_size"
+                    Whitespace@3379..3380 " "
+                    NamedParseType@3380..3382
+                      Identifier@3380..3382 "u8"
+                    Semicolon@3382..3383 ";"
+                  Whitespace@3383..3396 "\n            "
+                  StructField@3396..3412
+                    Identifier@3396..3407 "name_offset"
+                    Whitespace@3407..3408 " "
+                    NamedParseType@3408..3411
+                      Identifier@3408..3411 "u16"
+                    Semicolon@3411..3412 ";"
+                  Whitespace@3412..3425 "\n            "
+                  LetStatement@3425..3483
+                    LetKw@3425..3428 "let"
+                    Whitespace@3428..3429 " "
+                    Identifier@3429..3433 "name"
+                    Whitespace@3433..3434 " "
+                    Equals@3434..3435 "="
+                    Whitespace@3435..3436 " "
+                    PeekExpr@3436..3482
+                      PeekKw@3436..3440 "peek"
+                      LParen@3440..3441 "("
+                      BytesParseType@3441..3465
+                        BytesKw@3441..3446 "bytes"
+                        Whitespace@3446..3447 " "
+                        RepeatLenDecl@3447..3465
+                          Identifier@3447..3450 "len"
+                          Whitespace@3450..3451 " "
+                          InfixExpr@3451..3465
+                            FieldAccess@3451..3461
+                              Dot@3451..3452 "."
+                              BareField@3452..3461
+                                Identifier@3452..3461 "name_size"
+                            Whitespace@3461..3462 " "
+                            Op@3462..3463
+                              Star@3462..3463 "*"
+                            Whitespace@3463..3464 " "
+                            Atom@3464..3465
+                              DecimalIntegerLiteral@3464..3465 "2"
+                      Whitespace@3465..3466 " "
+                      Identifier@3466..3468 "at"
+                      Whitespace@3468..3469 " "
+                      FieldAccess@3469..3481
+                        Dot@3469..3470 "."
+                        BareField@3470..3481
+                          Identifier@3470..3481 "name_offset"
+                      RParen@3481..3482 ")"
+                    Semicolon@3482..3483 ";"
+                  Whitespace@3483..3496 "\n            "
+                  StructField@3496..3649
+                    Identifier@3496..3516 "attribute_data_flags"
+                    Whitespace@3516..3517 " "
+                    FlagsParseType@3517..3648
+                      Identifier@3517..3522 "flags"
+                      Whitespace@3522..3523 " "
+                      NamedParseType@3523..3526
+                        Identifier@3523..3526 "u16"
+                      Whitespace@3526..3527 " "
+                      LBrace@3527..3528 "{"
+                      Whitespace@3528..3545 "\n                "
+                      FlagsParseTypeArm@3545..3565
+                        Identifier@3545..3555 "COMPRESSED"
+                        Whitespace@3555..3556 " "
+                        Equals@3556..3557 "="
+                        Whitespace@3557..3558 " "
+                        FlagsParseTypeRawArm@3558..3564
+                          Atom@3558..3564
+                            HexadecimalIntegerLiteral@3558..3564 "0x0001"
+                        Comma@3564..3565 ","
+                      Whitespace@3565..3582 "\n                "
+                      FlagsParseTypeArm@3582..3601
+                        Identifier@3582..3591 "ENCRYPTED"
+                        Whitespace@3591..3592 " "
+                        Equals@3592..3593 "="
+                        Whitespace@3593..3594 " "
+                        FlagsParseTypeRawArm@3594..3600
+                          Atom@3594..3600
+                            HexadecimalIntegerLiteral@3594..3600 "0x4000"
+                        Comma@3600..3601 ","
+                      Whitespace@3601..3618 "\n                "
+                      FlagsParseTypeArm@3618..3634
+                        Identifier@3618..3624 "SPARSE"
+                        Whitespace@3624..3625 " "
+                        Equals@3625..3626 "="
+                        Whitespace@3626..3627 " "
+                        FlagsParseTypeRawArm@3627..3633
+                          Atom@3627..3633
+                            HexadecimalIntegerLiteral@3627..3633 "0x8000"
+                        Comma@3633..3634 ","
+                      Whitespace@3634..3647 "\n            "
+                      RBrace@3647..3648 "}"
+                    Semicolon@3648..3649 ";"
+                  Whitespace@3649..3662 "\n            "
+                  StructField@3662..3687
+                    Identifier@3662..3682 "attribute_identifier"
+                    Whitespace@3682..3683 " "
+                    NamedParseType@3683..3686
+                      Identifier@3683..3686 "u16"
+                    Semicolon@3686..3687 ";"
+                  Whitespace@3687..3701 "\n\n            "
+                  StructField@3701..7305
+                    Identifier@3701..3708 "content"
+                    Whitespace@3708..3709 " "
+                    SwitchParseType@3709..7304
+                      SwitchKw@3709..3715 "switch"
+                      Whitespace@3715..3716 " "
+                      FieldAccess@3716..3728
+                        Dot@3716..3717 "."
+                        BareField@3717..3728
+                          Identifier@3717..3728 "nonresident"
+                      Whitespace@3728..3729 " "
+                      LBrace@3729..3730 "{"
+                      Whitespace@3730..3747 "\n                "
+                      SwitchParseTypeArm@3747..6323
+                        Atom@3747..3748
+                          DecimalIntegerLiteral@3747..3748 "0"
+                        Whitespace@3748..3749 " "
+                        Equals@3749..3750 "="
+                        RAngle@3750..3751 ">"
+                        Whitespace@3751..3752 " "
+                        AnonymousStructParseType@3752..6322
+                          StructBlock@3752..6322
+                            LBrace@3752..3753 "{"
+                            Whitespace@3753..3774 "\n                    "
+                            StructField@3774..3788
+                              Identifier@3774..3783 "data_size"
+                              Whitespace@3783..3784 " "
+                              NamedParseType@3784..3787
+                                Identifier@3784..3787 "u32"
+                              Semicolon@3787..3788 ";"
+                            Whitespace@3788..3809 "\n                    "
+                            StructField@3809..3825
+                              Identifier@3809..3820 "data_offset"
+                              Whitespace@3820..3821 " "
+                              NamedParseType@3821..3824
+                                Identifier@3821..3824 "u16"
+                              Semicolon@3824..3825 ";"
+                            Whitespace@3825..3846 "\n                    "
+                            StructField@3846..3862
+                              Identifier@3846..3858 "indexed_flag"
+                              Whitespace@3858..3859 " "
+                              NamedParseType@3859..3861
+                                Identifier@3859..3861 "u8"
+                              Semicolon@3861..3862 ";"
+                            Whitespace@3862..3883 "\n                    "
+                            StructField@3883..3904
+                              Identifier@3883..3890 "padding"
+                              Whitespace@3890..3891 " "
+                              BytesParseType@3891..3896
+                                BytesKw@3891..3896 "bytes"
+                              Whitespace@3896..3897 " "
+                              Equals@3897..3898 "="
+                              Whitespace@3898..3899 " "
+                              ByteConcat@3899..3903
+                                LAngle@3899..3900 "<"
+                                DecimalIntegerLiteral@3900..3902 "00"
+                                RAngle@3902..3903 ">"
+                              Semicolon@3903..3904 ";"
+                            Whitespace@3904..3926 "\n\n                    "
+                            Scope@3926..6304
+                              ScopeKw@3926..3931 "scope"
+                              Whitespace@3931..3932 " "
+                              ScopeAt@3932..3947
+                                Identifier@3932..3934 "at"
+                                Whitespace@3934..3935 " "
+                                FieldAccess@3935..3947
+                                  Dot@3935..3936 "."
+                                  BareField@3936..3947
+                                    Identifier@3936..3947 "data_offset"
+                              Whitespace@3947..3948 " "
+                              ScopeUntil@3948..3979
+                                Identifier@3948..3953 "until"
+                                Whitespace@3953..3954 " "
+                                InfixExpr@3954..3979
+                                  FieldAccess@3954..3966
+                                    Dot@3954..3955 "."
+                                    BareField@3955..3966
+                                      Identifier@3955..3966 "data_offset"
+                                  Whitespace@3966..3967 " "
+                                  Op@3967..3968
+                                    Plus@3967..3968 "+"
+                                  Whitespace@3968..3969 " "
+                                  FieldAccess@3969..3979
+                                    Dot@3969..3970 "."
+                                    BareField@3970..3979
+                                      Identifier@3970..3979 "data_size"
+                              Whitespace@3979..3980 " "
+                              StructBlock@3980..6304
+                                LBrace@3980..3981 "{"
+                                Whitespace@3981..4006 "\n                     ..."
+                                StructField@4006..6282
+                                  Identifier@4006..4013 "content"
+                                  Whitespace@4013..4014 " "
+                                  SwitchParseType@4014..6281
+                                    SwitchKw@4014..4020 "switch"
+                                    Whitespace@4020..4021 " "
+                                    FieldAccess@4021..4033
+                                      Metavar@4021..4028
+                                        Dollar@4021..4022 "$"
+                                        Identifier@4022..4028 "parent"
+                                      Dot@4028..4029 "."
+                                      BareField@4029..4033
+                                        Identifier@4029..4033 "type"
+                                    Whitespace@4033..4034 " "
+                                    LBrace@4034..4035 "{"
+                                    Whitespace@4035..4064 "\n                     ..."
+                                    SwitchParseTypeArm@4064..6064
+                                      EnumValue@4064..4089
+                                        EnumKw@4064..4068 "enum"
+                                        Dot@4068..4069 "."
+                                        Identifier@4069..4089 "STANDARD_INFORMATION"
+                                      Whitespace@4089..4090 " "
+                                      Equals@4090..4091 "="
+                                      RAngle@4091..4092 ">"
+                                      Whitespace@4092..4093 " "
+                                      AnonymousStructParseType@4093..6063
+                                        StructBlock@4093..6063
+                                          LBrace@4093..4094 "{"
+                                          Whitespace@4094..4127 "\n                     ..."
+                                          StructField@4127..4145
+                                            Identifier@4127..4140 "creation_time"
+                                            Whitespace@4140..4141 " "
+                                            NamedParseType@4141..4144
+                                              Identifier@4141..4144 "u64"
+                                            Semicolon@4144..4145 ";"
+                                          Whitespace@4145..4178 "\n                     ..."
+                                          StructField@4178..4200
+                                            Identifier@4178..4195 "modification_time"
+                                            Whitespace@4195..4196 " "
+                                            NamedParseType@4196..4199
+                                              Identifier@4196..4199 "u64"
+                                            Semicolon@4199..4200 ";"
+                                          Whitespace@4200..4233 "\n                     ..."
+                                          StructField@4233..4250
+                                            Identifier@4233..4245 "changed_time"
+                                            Whitespace@4245..4246 " "
+                                            NamedParseType@4246..4249
+                                              Identifier@4246..4249 "u64"
+                                            Semicolon@4249..4250 ";"
+                                          Whitespace@4250..4283 "\n                     ..."
+                                          StructField@4283..4299
+                                            Identifier@4283..4294 "access_time"
+                                            Whitespace@4294..4295 " "
+                                            NamedParseType@4295..4298
+                                              Identifier@4295..4298 "u64"
+                                            Semicolon@4298..4299 ";"
+                                          Whitespace@4299..4332 "\n                     ..."
+                                          StructField@4332..5415
+                                            Identifier@4332..4352 "file_attribute_flags"
+                                            Whitespace@4352..4353 " "
+                                            FlagsParseType@4353..5414
+                                              Identifier@4353..4358 "flags"
+                                              Whitespace@4358..4359 " "
+                                              NamedParseType@4359..4362
+                                                Identifier@4359..4362 "u32"
+                                              Whitespace@4362..4363 " "
+                                              LBrace@4363..4364 "{"
+                                              Whitespace@4364..4401 "\n                     ..."
+                                              FlagsParseTypeArm@4401..4423
+                                                Identifier@4401..4409 "READONLY"
+                                                Whitespace@4409..4410 " "
+                                                Equals@4410..4411 "="
+                                                Whitespace@4411..4412 " "
+                                                FlagsParseTypeRawArm@4412..4422
+                                                  Atom@4412..4422
+                                                    HexadecimalIntegerLiteral@4412..4422 "0x00000001"
+                                                Comma@4422..4423 ","
+                                              Whitespace@4423..4460 "\n                     ..."
+                                              FlagsParseTypeArm@4460..4480
+                                                Identifier@4460..4466 "HIDDEN"
+                                                Whitespace@4466..4467 " "
+                                                Equals@4467..4468 "="
+                                                Whitespace@4468..4469 " "
+                                                FlagsParseTypeRawArm@4469..4479
+                                                  Atom@4469..4479
+                                                    HexadecimalIntegerLiteral@4469..4479 "0x00000002"
+                                                Comma@4479..4480 ","
+                                              Whitespace@4480..4517 "\n                     ..."
+                                              FlagsParseTypeArm@4517..4537
+                                                Identifier@4517..4523 "SYSTEM"
+                                                Whitespace@4523..4524 " "
+                                                Equals@4524..4525 "="
+                                                Whitespace@4525..4526 " "
+                                                FlagsParseTypeRawArm@4526..4536
+                                                  Atom@4526..4536
+                                                    HexadecimalIntegerLiteral@4526..4536 "0x00000004"
+                                                Comma@4536..4537 ","
+                                              Whitespace@4537..4574 "\n                     ..."
+                                              FlagsParseTypeArm@4574..4594
+                                                Identifier@4574..4580 "VOLUME"
+                                                Whitespace@4580..4581 " "
+                                                Equals@4581..4582 "="
+                                                Whitespace@4582..4583 " "
+                                                FlagsParseTypeRawArm@4583..4593
+                                                  Atom@4583..4593
+                                                    HexadecimalIntegerLiteral@4583..4593 "0x00000008"
+                                                Comma@4593..4594 ","
+                                              Whitespace@4594..4631 "\n                     ..."
+                                              FlagsParseTypeArm@4631..4654
+                                                Identifier@4631..4640 "DIRECTORY"
+                                                Whitespace@4640..4641 " "
+                                                Equals@4641..4642 "="
+                                                Whitespace@4642..4643 " "
+                                                FlagsParseTypeRawArm@4643..4653
+                                                  Atom@4643..4653
+                                                    HexadecimalIntegerLiteral@4643..4653 "0x00000010"
+                                                Comma@4653..4654 ","
+                                              Whitespace@4654..4691 "\n                     ..."
+                                              FlagsParseTypeArm@4691..4712
+                                                Identifier@4691..4698 "ARCHIVE"
+                                                Whitespace@4698..4699 " "
+                                                Equals@4699..4700 "="
+                                                Whitespace@4700..4701 " "
+                                                FlagsParseTypeRawArm@4701..4711
+                                                  Atom@4701..4711
+                                                    HexadecimalIntegerLiteral@4701..4711 "0x00000020"
+                                                Comma@4711..4712 ","
+                                              Whitespace@4712..4749 "\n                     ..."
+                                              FlagsParseTypeArm@4749..4769
+                                                Identifier@4749..4755 "DEVICE"
+                                                Whitespace@4755..4756 " "
+                                                Equals@4756..4757 "="
+                                                Whitespace@4757..4758 " "
+                                                FlagsParseTypeRawArm@4758..4768
+                                                  Atom@4758..4768
+                                                    HexadecimalIntegerLiteral@4758..4768 "0x00000040"
+                                                Comma@4768..4769 ","
+                                              Whitespace@4769..4806 "\n                     ..."
+                                              FlagsParseTypeArm@4806..4826
+                                                Identifier@4806..4812 "NORMAL"
+                                                Whitespace@4812..4813 " "
+                                                Equals@4813..4814 "="
+                                                Whitespace@4814..4815 " "
+                                                FlagsParseTypeRawArm@4815..4825
+                                                  Atom@4815..4825
+                                                    HexadecimalIntegerLiteral@4815..4825 "0x00000080"
+                                                Comma@4825..4826 ","
+                                              Whitespace@4826..4863 "\n                     ..."
+                                              FlagsParseTypeArm@4863..4886
+                                                Identifier@4863..4872 "TEMPORARY"
+                                                Whitespace@4872..4873 " "
+                                                Equals@4873..4874 "="
+                                                Whitespace@4874..4875 " "
+                                                FlagsParseTypeRawArm@4875..4885
+                                                  Atom@4875..4885
+                                                    HexadecimalIntegerLiteral@4875..4885 "0x00000100"
+                                                Comma@4885..4886 ","
+                                              Whitespace@4886..4923 "\n                     ..."
+                                              FlagsParseTypeArm@4923..4948
+                                                Identifier@4923..4934 "SPARSE_FILE"
+                                                Whitespace@4934..4935 " "
+                                                Equals@4935..4936 "="
+                                                Whitespace@4936..4937 " "
+                                                FlagsParseTypeRawArm@4937..4947
+                                                  Atom@4937..4947
+                                                    HexadecimalIntegerLiteral@4937..4947 "0x00000200"
+                                                Comma@4947..4948 ","
+                                              Whitespace@4948..4985 "\n                     ..."
+                                              FlagsParseTypeArm@4985..5012
+                                                Identifier@4985..4998 "REPARSE_POINT"
+                                                Whitespace@4998..4999 " "
+                                                Equals@4999..5000 "="
+                                                Whitespace@5000..5001 " "
+                                                FlagsParseTypeRawArm@5001..5011
+                                                  Atom@5001..5011
+                                                    HexadecimalIntegerLiteral@5001..5011 "0x00000400"
+                                                Comma@5011..5012 ","
+                                              Whitespace@5012..5049 "\n                     ..."
+                                              FlagsParseTypeArm@5049..5073
+                                                Identifier@5049..5059 "COMPRESSED"
+                                                Whitespace@5059..5060 " "
+                                                Equals@5060..5061 "="
+                                                Whitespace@5061..5062 " "
+                                                FlagsParseTypeRawArm@5062..5072
+                                                  Atom@5062..5072
+                                                    HexadecimalIntegerLiteral@5062..5072 "0x00000800"
+                                                Comma@5072..5073 ","
+                                              Whitespace@5073..5110 "\n                     ..."
+                                              FlagsParseTypeArm@5110..5131
+                                                Identifier@5110..5117 "OFFLINE"
+                                                Whitespace@5117..5118 " "
+                                                Equals@5118..5119 "="
+                                                Whitespace@5119..5120 " "
+                                                FlagsParseTypeRawArm@5120..5130
+                                                  Atom@5120..5130
+                                                    HexadecimalIntegerLiteral@5120..5130 "0x00001000"
+                                                Comma@5130..5131 ","
+                                              Whitespace@5131..5168 "\n                     ..."
+                                              FlagsParseTypeArm@5168..5201
+                                                Identifier@5168..5187 "NOT_CONTENT_INDEXED"
+                                                Whitespace@5187..5188 " "
+                                                Equals@5188..5189 "="
+                                                Whitespace@5189..5190 " "
+                                                FlagsParseTypeRawArm@5190..5200
+                                                  Atom@5190..5200
+                                                    HexadecimalIntegerLiteral@5190..5200 "0x00002000"
+                                                Comma@5200..5201 ","
+                                              Whitespace@5201..5238 "\n                     ..."
+                                              FlagsParseTypeArm@5238..5261
+                                                Identifier@5238..5247 "ENCRYPTED"
+                                                Whitespace@5247..5248 " "
+                                                Equals@5248..5249 "="
+                                                Whitespace@5249..5250 " "
+                                                FlagsParseTypeRawArm@5250..5260
+                                                  Atom@5250..5260
+                                                    HexadecimalIntegerLiteral@5250..5260 "0x00004000"
+                                                Comma@5260..5261 ","
+                                              Whitespace@5261..5298 "\n                     ..."
+                                              FlagsParseTypeArm@5298..5319
+                                                Identifier@5298..5305 "VIRTUAL"
+                                                Whitespace@5305..5306 " "
+                                                Equals@5306..5307 "="
+                                                Whitespace@5307..5308 " "
+                                                FlagsParseTypeRawArm@5308..5318
+                                                  Atom@5308..5318
+                                                    HexadecimalIntegerLiteral@5308..5318 "0x00010000"
+                                                Comma@5318..5319 ","
+                                              Whitespace@5319..5356 "\n                     ..."
+                                              FlagsParseTypeArm@5356..5380
+                                                Identifier@5356..5366 "INDEX_VIEW"
+                                                Whitespace@5366..5367 " "
+                                                Equals@5367..5368 "="
+                                                Whitespace@5368..5369 " "
+                                                FlagsParseTypeRawArm@5369..5379
+                                                  Atom@5369..5379
+                                                    HexadecimalIntegerLiteral@5369..5379 "0x20000000"
+                                                Comma@5379..5380 ","
+                                              Whitespace@5380..5413 "\n                     ..."
+                                              RBrace@5413..5414 "}"
+                                            Semicolon@5414..5415 ";"
+                                          Whitespace@5415..5448 "\n                     ..."
+                                          StructField@5448..5479
+                                            Identifier@5448..5474 "maximum_number_of_ver ..."
+                                            Whitespace@5474..5475 " "
+                                            NamedParseType@5475..5478
+                                              Identifier@5475..5478 "u32"
+                                            Semicolon@5478..5479 ";"
+                                          Whitespace@5479..5512 "\n                     ..."
+                                          StructField@5512..5531
+                                            Identifier@5512..5526 "version_number"
+                                            Whitespace@5526..5527 " "
+                                            NamedParseType@5527..5530
+                                              Identifier@5527..5530 "u32"
+                                            Semicolon@5530..5531 ";"
+                                          Whitespace@5531..5564 "\n                     ..."
+                                          StructField@5564..5585
+                                            Identifier@5564..5580 "class_identifier"
+                                            Whitespace@5580..5581 " "
+                                            NamedParseType@5581..5584
+                                              Identifier@5581..5584 "u32"
+                                            Semicolon@5584..5585 ";"
+                                          Whitespace@5585..5619 "\n\n                    ..."
+                                          LineComment@5619..5691 "// some $STANDARD_INF ..."
+                                          Whitespace@5691..5723 "                      ..."
+                                          IfChain@5723..6033
+                                            IfKw@5723..5725 "if"
+                                            Whitespace@5725..5726 " "
+                                            InfixExpr@5726..5748
+                                              FieldAccess@5726..5743
+                                                Metavar@5726..5733
+                                                  Dollar@5726..5727 "$"
+                                                  Identifier@5727..5733 "parent"
+                                                Dot@5733..5734 "."
+                                                BareField@5734..5743
+                                                  Identifier@5734..5743 "data_size"
+                                              Whitespace@5743..5744 " "
+                                              Op@5744..5745
+                                                RAngle@5744..5745 ">"
+                                              Whitespace@5745..5746 " "
+                                              Atom@5746..5748
+                                                DecimalIntegerLiteral@5746..5748 "48"
                                             Whitespace@5748..5749 " "
-                                            InfixExpr@5749..5771
-                                              FieldAccess@5749..5766
-                                                Metavar@5749..5756
-                                                  Dollar@5749..5750 "$"
-                                                  Identifier@5750..5756 "parent"
-                                                Dot@5756..5757 "."
-                                                BareField@5757..5766
-                                                  Identifier@5757..5766 "data_size"
-                                              Whitespace@5766..5767 " "
-                                              Op@5767..5768
-                                                RAngle@5767..5768 ">"
-                                              Whitespace@5768..5769 " "
-                                              Atom@5769..5771
-                                                DecimalIntegerLiteral@5769..5771 "48"
-                                            Whitespace@5771..5772 " "
-                                            StructBlock@5772..6056
-                                              LBrace@5772..5773 "{"
-                                              Whitespace@5773..5810 "\n                     ..."
-                                              StructField@5810..5831
-                                                Identifier@5810..5826 "owner_identifier"
-                                                Whitespace@5826..5827 " "
-                                                NamedParseType@5827..5830
-                                                  Identifier@5827..5830 "u32"
-                                                Semicolon@5830..5831 ";"
-                                              Whitespace@5831..5868 "\n                     ..."
-                                              StructField@5868..5903
-                                                Identifier@5868..5898 "security_descriptor_i ..."
-                                                Whitespace@5898..5899 " "
-                                                NamedParseType@5899..5902
-                                                  Identifier@5899..5902 "u32"
-                                                Semicolon@5902..5903 ";"
-                                              Whitespace@5903..5940 "\n                     ..."
-                                              StructField@5940..5958
-                                                Identifier@5940..5953 "quota_charged"
-                                                Whitespace@5953..5954 " "
-                                                NamedParseType@5954..5957
-                                                  Identifier@5954..5957 "u64"
-                                                Semicolon@5957..5958 ";"
-                                              Whitespace@5958..5995 "\n                     ..."
-                                              StructField@5995..6022
-                                                Identifier@5995..6017 "update_sequence_number"
-                                                Whitespace@6017..6018 " "
-                                                NamedParseType@6018..6021
-                                                  Identifier@6018..6021 "u64"
-                                                Semicolon@6021..6022 ";"
-                                              Whitespace@6022..6055 "\n                     ..."
-                                              RBrace@6055..6056 "}"
-                                          Whitespace@6056..6085 "\n                     ..."
-                                          RBrace@6085..6086 "}"
-                                      Comma@6086..6087 ","
-                                    Whitespace@6087..6116 "\n                     ..."
-                                    SwitchParseTypeArm@6116..6154
-                                      EnumValue@6116..6130
-                                        EnumKw@6116..6120 "enum"
-                                        Dot@6120..6121 "."
-                                        Identifier@6121..6130 "FILE_NAME"
-                                      Whitespace@6130..6131 " "
-                                      Equals@6131..6132 "="
-                                      RAngle@6132..6133 ">"
-                                      Whitespace@6133..6134 " "
-                                      NamedParseType@6134..6153
-                                        Identifier@6134..6153 "file_name_attribute"
-                                      Comma@6153..6154 ","
-                                    Whitespace@6154..6183 "\n                     ..."
-                                    SwitchParseTypeArm@6183..6223
-                                      EnumValue@6183..6198
-                                        EnumKw@6183..6187 "enum"
-                                        Dot@6187..6188 "."
-                                        Identifier@6188..6198 "INDEX_ROOT"
-                                      Whitespace@6198..6199 " "
-                                      Equals@6199..6200 "="
-                                      RAngle@6200..6201 ">"
-                                      Whitespace@6201..6202 " "
-                                      NamedParseType@6202..6222
-                                        Identifier@6202..6222 "index_root_attribute"
-                                      Comma@6222..6223 ","
-                                    Whitespace@6223..6252 "\n                     ..."
-                                    Underscore@6252..6253 "_"
-                                    Whitespace@6253..6254 " "
-                                    Equals@6254..6255 "="
-                                    RAngle@6255..6256 ">"
-                                    Whitespace@6256..6257 " "
-                                    BytesParseType@6257..6277
-                                      BytesKw@6257..6262 "bytes"
-                                      Whitespace@6262..6263 " "
-                                      RepeatLenDecl@6263..6277
-                                        Identifier@6263..6266 "len"
-                                        Whitespace@6266..6267 " "
-                                        FieldAccess@6267..6277
-                                          Dot@6267..6268 "."
-                                          BareField@6268..6277
-                                            Identifier@6268..6277 "data_size"
-                                    Comma@6277..6278 ","
-                                    Whitespace@6278..6303 "\n                     ..."
-                                    RBrace@6303..6304 "}"
-                                  Semicolon@6304..6305 ";"
-                                Whitespace@6305..6326 "\n                    "
-                                RBrace@6326..6327 "}"
-                            Whitespace@6327..6344 "\n                "
-                            RBrace@6344..6345 "}"
-                        Comma@6345..6346 ","
-                      Whitespace@6346..6363 "\n                "
-                      Underscore@6363..6364 "_"
-                      Whitespace@6364..6365 " "
-                      Equals@6365..6366 "="
-                      RAngle@6366..6367 ">"
-                      Whitespace@6367..6368 " "
-                      AnonymousStructParseType@6368..7312
-                        StructBlock@6368..7312
-                          LBrace@6368..6369 "{"
-                          Whitespace@6369..6390 "\n                    "
-                          StructField@6390..6423
-                            Identifier@6390..6418 "first_virtual_cluster ..."
-                            Whitespace@6418..6419 " "
-                            NamedParseType@6419..6422
-                              Identifier@6419..6422 "u64"
-                            Semicolon@6422..6423 ";"
-                          Whitespace@6423..6444 "\n                    "
-                          StructField@6444..6476
-                            Identifier@6444..6471 "last_virtual_cluster_ ..."
-                            Whitespace@6471..6472 " "
-                            NamedParseType@6472..6475
-                              Identifier@6472..6475 "u64"
-                            Semicolon@6475..6476 ";"
-                          Whitespace@6476..6497 "\n                    "
-                          StructField@6497..6518
-                            Identifier@6497..6513 "data_runs_offset"
-                            Whitespace@6513..6514 " "
-                            NamedParseType@6514..6517
-                              Identifier@6514..6517 "u16"
-                            Semicolon@6517..6518 ";"
-                          Whitespace@6518..6539 "\n                    "
-                          StructField@6539..6565
-                            Identifier@6539..6560 "compression_unit_size"
-                            Whitespace@6560..6561 " "
-                            NamedParseType@6561..6564
-                              Identifier@6561..6564 "u16"
-                            Semicolon@6564..6565 ";"
-                          Whitespace@6565..6586 "\n                    "
-                          StructField@6586..6616
-                            Identifier@6586..6593 "padding"
-                            Whitespace@6593..6594 " "
-                            BytesParseType@6594..6599
-                              BytesKw@6594..6599 "bytes"
-                            Whitespace@6599..6600 " "
-                            Equals@6600..6601 "="
-                            Whitespace@6601..6602 " "
-                            ByteConcat@6602..6615
-                              LAngle@6602..6603 "<"
-                              DecimalIntegerLiteral@6603..6605 "00"
-                              Whitespace@6605..6606 " "
-                              DecimalIntegerLiteral@6606..6608 "00"
-                              Whitespace@6608..6609 " "
-                              DecimalIntegerLiteral@6609..6611 "00"
-                              Whitespace@6611..6612 " "
-                              DecimalIntegerLiteral@6612..6614 "00"
-                              RAngle@6614..6615 ">"
-                            Semicolon@6615..6616 ";"
-                          Whitespace@6616..6637 "\n                    "
-                          StructField@6637..6661
-                            Identifier@6637..6656 "allocated_data_size"
-                            Whitespace@6656..6657 " "
-                            NamedParseType@6657..6660
-                              Identifier@6657..6660 "u64"
-                            Semicolon@6660..6661 ";"
-                          Whitespace@6661..6682 "\n                    "
-                          StructField@6682..6696
-                            Identifier@6682..6691 "data_size"
-                            Whitespace@6691..6692 " "
-                            NamedParseType@6692..6695
-                              Identifier@6692..6695 "u64"
-                            Semicolon@6695..6696 ";"
-                          Whitespace@6696..6717 "\n                    "
-                          StructField@6717..6737
-                            Identifier@6717..6732 "valid_data_size"
-                            Whitespace@6732..6733 " "
-                            NamedParseType@6733..6736
-                              Identifier@6733..6736 "u64"
-                            Semicolon@6736..6737 ";"
-                          Whitespace@6737..6758 "\n                    "
-                          IfChain@6758..6861
-                            IfKw@6758..6760 "if"
-                            Whitespace@6760..6761 " "
-                            InfixExpr@6761..6787
-                              FieldAccess@6761..6783
-                                Dot@6761..6762 "."
-                                BareField@6762..6783
-                                  Identifier@6762..6783 "compression_unit_size"
-                              Whitespace@6783..6784 " "
-                              Op@6784..6785
-                                RAngle@6784..6785 ">"
-                              Whitespace@6785..6786 " "
-                              Atom@6786..6787
-                                DecimalIntegerLiteral@6786..6787 "0"
-                            Whitespace@6787..6788 " "
-                            StructBlock@6788..6861
-                              LBrace@6788..6789 "{"
-                              Whitespace@6789..6814 "\n                     ..."
-                              StructField@6814..6839
-                                Identifier@6814..6834 "total_allocated_size"
-                                Whitespace@6834..6835 " "
-                                NamedParseType@6835..6838
-                                  Identifier@6835..6838 "u64"
-                                Semicolon@6838..6839 ";"
-                              Whitespace@6839..6860 "\n                    "
-                              RBrace@6860..6861 "}"
-                          Whitespace@6861..6883 "\n\n                    "
-                          SeekToDeclaration@6883..6912
-                            ExclamationMark@6883..6884 "!"
-                            Identifier@6884..6888 "seek"
-                            LParen@6888..6889 "("
-                            Identifier@6889..6891 "to"
-                            Colon@6891..6892 ":"
-                            Whitespace@6892..6893 " "
-                            FieldAccess@6893..6910
-                              Dot@6893..6894 "."
-                              BareField@6894..6910
-                                Identifier@6894..6910 "data_runs_offset"
-                            RParen@6910..6911 ")"
-                            Semicolon@6911..6912 ";"
-                          Whitespace@6912..6933 "\n                    "
-                          StructField@6933..7294
-                            Identifier@6933..6942 "data_runs"
-                            Whitespace@6942..6943 " "
-                            RepeatParseType@6943..7293
-                              LBracket@6943..6944 "["
-                              AnonymousStructParseType@6944..7272
-                                StructBlock@6944..7272
-                                  LBrace@6944..6945 "{"
-                                  Whitespace@6945..6970 "\n                     ..."
-                                  StructField@6970..6986
-                                    Identifier@6970..6982 "_counts_byte"
-                                    Whitespace@6982..6983 " "
-                                    NamedParseType@6983..6985
-                                      Identifier@6983..6985 "u8"
-                                    Semicolon@6985..6986 ";"
-                                  Whitespace@6986..7012 "\n\n                    ..."
-                                  LetStatement@7012..7055
-                                    LetKw@7012..7015 "let"
-                                    Whitespace@7015..7016 " "
-                                    Identifier@7016..7032 "num_blocks_bytes"
-                                    Whitespace@7032..7033 " "
-                                    Equals@7033..7034 "="
-                                    Whitespace@7034..7035 " "
-                                    InfixExpr@7035..7054
-                                      FieldAccess@7035..7048
-                                        Dot@7035..7036 "."
-                                        BareField@7036..7048
-                                          Identifier@7036..7048 "_counts_byte"
-                                      Whitespace@7048..7049 " "
-                                      Op@7049..7050
-                                        Ampersand@7049..7050 "&"
-                                      Whitespace@7050..7051 " "
-                                      Atom@7051..7054
-                                        HexadecimalIntegerLiteral@7051..7054 "0xf"
-                                    Semicolon@7054..7055 ";"
-                                  Whitespace@7055..7080 "\n                     ..."
-                                  LetStatement@7080..7129
-                                    LetKw@7080..7083 "let"
-                                    Whitespace@7083..7084 " "
-                                    Identifier@7084..7099 "block_num_bytes"
-                                    Whitespace@7099..7100 " "
-                                    Equals@7100..7101 "="
-                                    Whitespace@7101..7102 " "
-                                    InfixExpr@7102..7128
-                                      ParenExpr@7102..7122
-                                        LParen@7102..7103 "("
-                                        InfixExpr@7103..7121
-                                          FieldAccess@7103..7116
-                                            Dot@7103..7104 "."
-                                            BareField@7104..7116
-                                              Identifier@7104..7116 "_counts_byte"
-                                          Whitespace@7116..7117 " "
-                                          Op@7117..7119
-                                            RAngle@7117..7118 ">"
-                                            RAngle@7118..7119 ">"
-                                          Whitespace@7119..7120 " "
-                                          Atom@7120..7121
-                                            DecimalIntegerLiteral@7120..7121 "4"
-                                        RParen@7121..7122 ")"
-                                      Whitespace@7122..7123 " "
-                                      Op@7123..7124
-                                        Ampersand@7123..7124 "&"
-                                      Whitespace@7124..7125 " "
-                                      Atom@7125..7128
-                                        HexadecimalIntegerLiteral@7125..7128 "0xf"
-                                    Semicolon@7128..7129 ";"
-                                  Whitespace@7129..7155 "\n\n                    ..."
-                                  StructField@7155..7191
-                                    Identifier@7155..7165 "num_blocks"
-                                    Whitespace@7165..7166 " "
-                                    DynamicSizeUIntParseType@7166..7190
-                                      Identifier@7166..7167 "u"
-                                      LParen@7167..7168 "("
-                                      InfixExpr@7168..7189
-                                        FieldAccess@7168..7185
-                                          Dot@7168..7169 "."
-                                          BareField@7169..7185
-                                            Identifier@7169..7185 "num_blocks_bytes"
-                                        Whitespace@7185..7186 " "
-                                        Op@7186..7187
-                                          Star@7186..7187 "*"
-                                        Whitespace@7187..7188 " "
-                                        Atom@7188..7189
-                                          DecimalIntegerLiteral@7188..7189 "8"
-                                      RParen@7189..7190 ")"
-                                    Semicolon@7190..7191 ";"
-                                  Whitespace@7191..7216 "\n                     ..."
-                                  StructField@7216..7250
-                                    Identifier@7216..7225 "block_num"
-                                    Whitespace@7225..7226 " "
-                                    DynamicSizeIntParseType@7226..7249
-                                      Identifier@7226..7227 "i"
-                                      LParen@7227..7228 "("
-                                      InfixExpr@7228..7248
-                                        FieldAccess@7228..7244
-                                          Dot@7228..7229 "."
-                                          BareField@7229..7244
-                                            Identifier@7229..7244 "block_num_bytes"
-                                        Whitespace@7244..7245 " "
-                                        Op@7245..7246
-                                          Star@7245..7246 "*"
-                                        Whitespace@7246..7247 " "
-                                        Atom@7247..7248
-                                          DecimalIntegerLiteral@7247..7248 "8"
-                                      RParen@7248..7249 ")"
-                                    Semicolon@7249..7250 ";"
-                                  Whitespace@7250..7271 "\n                    "
-                                  RBrace@7271..7272 "}"
-                              RBracket@7272..7273 "]"
-                              Whitespace@7273..7274 " "
-                              RepeatWhileDecl@7274..7293
-                                Identifier@7274..7279 "while"
-                                Whitespace@7279..7280 " "
-                                InfixExpr@7280..7293
-                                  PeekExpr@7280..7288
-                                    PeekKw@7280..7284 "peek"
-                                    LParen@7284..7285 "("
-                                    NamedParseType@7285..7287
-                                      Identifier@7285..7287 "u8"
-                                    RParen@7287..7288 ")"
-                                  Whitespace@7288..7289 " "
-                                  Op@7289..7291
-                                    ExclamationMark@7289..7290 "!"
-                                    Equals@7290..7291 "="
-                                  Whitespace@7291..7292 " "
-                                  Atom@7292..7293
-                                    DecimalIntegerLiteral@7292..7293 "0"
-                            Semicolon@7293..7294 ";"
-                          Whitespace@7294..7311 "\n                "
-                          RBrace@7311..7312 "}"
-                      Comma@7312..7313 ","
-                      Whitespace@7313..7326 "\n            "
-                      RBrace@7326..7327 "}"
-                    Semicolon@7327..7328 ";"
-                  Whitespace@7328..7337 "\n        "
-                  RBrace@7337..7338 "}"
-              Whitespace@7338..7347 "\n        "
-              SeekByDeclaration@7347..7364
-                ExclamationMark@7347..7348 "!"
-                Identifier@7348..7352 "seek"
-                LParen@7352..7353 "("
-                Identifier@7353..7355 "by"
-                Colon@7355..7356 ":"
-                Whitespace@7356..7357 " "
-                FieldAccess@7357..7362
-                  Dot@7357..7358 "."
-                  BareField@7358..7362
-                    Identifier@7358..7362 "size"
-                RParen@7362..7363 ")"
-                Semicolon@7363..7364 ";"
-              Whitespace@7364..7369 "\n    "
-              RBrace@7369..7370 "}"
-          RBracket@7370..7371 "]"
-          Whitespace@7371..7372 " "
-          RepeatWhileDecl@7372..7412
-            Identifier@7372..7377 "while"
-            Whitespace@7377..7378 " "
-            InfixExpr@7378..7412
-              PeekExpr@7378..7395
-                PeekKw@7378..7382 "peek"
-                LParen@7382..7383 "("
-                BytesParseType@7383..7394
-                  BytesKw@7383..7388 "bytes"
-                  Whitespace@7388..7389 " "
-                  RepeatLenDecl@7389..7394
-                    Identifier@7389..7392 "len"
-                    Whitespace@7392..7393 " "
-                    Atom@7393..7394
-                      DecimalIntegerLiteral@7393..7394 "4"
-                RParen@7394..7395 ")"
-              Whitespace@7395..7396 " "
-              Op@7396..7398
-                ExclamationMark@7396..7397 "!"
-                Equals@7397..7398 "="
-              Whitespace@7398..7399 " "
-              ByteConcat@7399..7412
-                LAngle@7399..7400 "<"
-                Identifier@7400..7402 "ff"
-                Whitespace@7402..7403 " "
-                Identifier@7403..7405 "ff"
-                Whitespace@7405..7406 " "
-                Identifier@7406..7408 "ff"
-                Whitespace@7408..7409 " "
-                Identifier@7409..7411 "ff"
-                RAngle@7411..7412 ">"
-        Semicolon@7412..7413 ";"
-      Whitespace@7413..7414 "\n"
-      RBrace@7414..7415 "}"
-  Whitespace@7415..7417 "\n\n"
-  Struct@7417..7516
-    StructKw@7417..7423 "struct"
-    Whitespace@7423..7424 " "
-    Identifier@7424..7438 "file_reference"
-    Whitespace@7438..7439 " "
-    StructBlock@7439..7516
-      LBrace@7439..7440 "{"
-      Whitespace@7440..7445 "\n    "
-      EndiannessDeclaration@7445..7463
-        ExclamationMark@7445..7446 "!"
-        Identifier@7446..7452 "endian"
-        LParen@7452..7453 "("
-        StringLiteral@7453..7461 "\"little\""
-        RParen@7461..7462 ")"
-        Semicolon@7462..7463 ";"
-      Whitespace@7463..7473 "\n    \n    "
-      StructField@7473..7489
-        Identifier@7473..7484 "entry_index"
-        Whitespace@7484..7485 " "
-        NamedParseType@7485..7488
-          Identifier@7485..7488 "u48"
-        Semicolon@7488..7489 ";"
-      Whitespace@7489..7494 "\n    "
-      StructField@7494..7514
-        Identifier@7494..7509 "sequence_number"
-        Whitespace@7509..7510 " "
-        NamedParseType@7510..7513
-          Identifier@7510..7513 "u16"
-        Semicolon@7513..7514 ";"
-      Whitespace@7514..7515 "\n"
-      RBrace@7515..7516 "}"
-  Whitespace@7516..7518 "\n\n"
-  Struct@7518..8559
-    StructKw@7518..7524 "struct"
-    Whitespace@7524..7525 " "
-    Identifier@7525..7544 "file_name_attribute"
-    Whitespace@7544..7545 " "
-    StructBlock@7545..8559
-      LBrace@7545..7546 "{"
-      Whitespace@7546..7551 "\n    "
-      EndiannessDeclaration@7551..7569
-        ExclamationMark@7551..7552 "!"
-        Identifier@7552..7558 "endian"
-        LParen@7558..7559 "("
-        StringLiteral@7559..7567 "\"little\""
-        RParen@7567..7568 ")"
-        Semicolon@7568..7569 ";"
-      Whitespace@7569..7575 "\n\n    "
-      StructField@7575..7612
-        Identifier@7575..7596 "parent_file_reference"
-        Whitespace@7596..7597 " "
-        NamedParseType@7597..7611
-          Identifier@7597..7611 "file_reference"
+                                            StructBlock@5749..6033
+                                              LBrace@5749..5750 "{"
+                                              Whitespace@5750..5787 "\n                     ..."
+                                              StructField@5787..5808
+                                                Identifier@5787..5803 "owner_identifier"
+                                                Whitespace@5803..5804 " "
+                                                NamedParseType@5804..5807
+                                                  Identifier@5804..5807 "u32"
+                                                Semicolon@5807..5808 ";"
+                                              Whitespace@5808..5845 "\n                     ..."
+                                              StructField@5845..5880
+                                                Identifier@5845..5875 "security_descriptor_i ..."
+                                                Whitespace@5875..5876 " "
+                                                NamedParseType@5876..5879
+                                                  Identifier@5876..5879 "u32"
+                                                Semicolon@5879..5880 ";"
+                                              Whitespace@5880..5917 "\n                     ..."
+                                              StructField@5917..5935
+                                                Identifier@5917..5930 "quota_charged"
+                                                Whitespace@5930..5931 " "
+                                                NamedParseType@5931..5934
+                                                  Identifier@5931..5934 "u64"
+                                                Semicolon@5934..5935 ";"
+                                              Whitespace@5935..5972 "\n                     ..."
+                                              StructField@5972..5999
+                                                Identifier@5972..5994 "update_sequence_number"
+                                                Whitespace@5994..5995 " "
+                                                NamedParseType@5995..5998
+                                                  Identifier@5995..5998 "u64"
+                                                Semicolon@5998..5999 ";"
+                                              Whitespace@5999..6032 "\n                     ..."
+                                              RBrace@6032..6033 "}"
+                                          Whitespace@6033..6062 "\n                     ..."
+                                          RBrace@6062..6063 "}"
+                                      Comma@6063..6064 ","
+                                    Whitespace@6064..6093 "\n                     ..."
+                                    SwitchParseTypeArm@6093..6131
+                                      EnumValue@6093..6107
+                                        EnumKw@6093..6097 "enum"
+                                        Dot@6097..6098 "."
+                                        Identifier@6098..6107 "FILE_NAME"
+                                      Whitespace@6107..6108 " "
+                                      Equals@6108..6109 "="
+                                      RAngle@6109..6110 ">"
+                                      Whitespace@6110..6111 " "
+                                      NamedParseType@6111..6130
+                                        Identifier@6111..6130 "file_name_attribute"
+                                      Comma@6130..6131 ","
+                                    Whitespace@6131..6160 "\n                     ..."
+                                    SwitchParseTypeArm@6160..6200
+                                      EnumValue@6160..6175
+                                        EnumKw@6160..6164 "enum"
+                                        Dot@6164..6165 "."
+                                        Identifier@6165..6175 "INDEX_ROOT"
+                                      Whitespace@6175..6176 " "
+                                      Equals@6176..6177 "="
+                                      RAngle@6177..6178 ">"
+                                      Whitespace@6178..6179 " "
+                                      NamedParseType@6179..6199
+                                        Identifier@6179..6199 "index_root_attribute"
+                                      Comma@6199..6200 ","
+                                    Whitespace@6200..6229 "\n                     ..."
+                                    Underscore@6229..6230 "_"
+                                    Whitespace@6230..6231 " "
+                                    Equals@6231..6232 "="
+                                    RAngle@6232..6233 ">"
+                                    Whitespace@6233..6234 " "
+                                    BytesParseType@6234..6254
+                                      BytesKw@6234..6239 "bytes"
+                                      Whitespace@6239..6240 " "
+                                      RepeatLenDecl@6240..6254
+                                        Identifier@6240..6243 "len"
+                                        Whitespace@6243..6244 " "
+                                        FieldAccess@6244..6254
+                                          Dot@6244..6245 "."
+                                          BareField@6245..6254
+                                            Identifier@6245..6254 "data_size"
+                                    Comma@6254..6255 ","
+                                    Whitespace@6255..6280 "\n                     ..."
+                                    RBrace@6280..6281 "}"
+                                  Semicolon@6281..6282 ";"
+                                Whitespace@6282..6303 "\n                    "
+                                RBrace@6303..6304 "}"
+                            Whitespace@6304..6321 "\n                "
+                            RBrace@6321..6322 "}"
+                        Comma@6322..6323 ","
+                      Whitespace@6323..6340 "\n                "
+                      Underscore@6340..6341 "_"
+                      Whitespace@6341..6342 " "
+                      Equals@6342..6343 "="
+                      RAngle@6343..6344 ">"
+                      Whitespace@6344..6345 " "
+                      AnonymousStructParseType@6345..7289
+                        StructBlock@6345..7289
+                          LBrace@6345..6346 "{"
+                          Whitespace@6346..6367 "\n                    "
+                          StructField@6367..6400
+                            Identifier@6367..6395 "first_virtual_cluster ..."
+                            Whitespace@6395..6396 " "
+                            NamedParseType@6396..6399
+                              Identifier@6396..6399 "u64"
+                            Semicolon@6399..6400 ";"
+                          Whitespace@6400..6421 "\n                    "
+                          StructField@6421..6453
+                            Identifier@6421..6448 "last_virtual_cluster_ ..."
+                            Whitespace@6448..6449 " "
+                            NamedParseType@6449..6452
+                              Identifier@6449..6452 "u64"
+                            Semicolon@6452..6453 ";"
+                          Whitespace@6453..6474 "\n                    "
+                          StructField@6474..6495
+                            Identifier@6474..6490 "data_runs_offset"
+                            Whitespace@6490..6491 " "
+                            NamedParseType@6491..6494
+                              Identifier@6491..6494 "u16"
+                            Semicolon@6494..6495 ";"
+                          Whitespace@6495..6516 "\n                    "
+                          StructField@6516..6542
+                            Identifier@6516..6537 "compression_unit_size"
+                            Whitespace@6537..6538 " "
+                            NamedParseType@6538..6541
+                              Identifier@6538..6541 "u16"
+                            Semicolon@6541..6542 ";"
+                          Whitespace@6542..6563 "\n                    "
+                          StructField@6563..6593
+                            Identifier@6563..6570 "padding"
+                            Whitespace@6570..6571 " "
+                            BytesParseType@6571..6576
+                              BytesKw@6571..6576 "bytes"
+                            Whitespace@6576..6577 " "
+                            Equals@6577..6578 "="
+                            Whitespace@6578..6579 " "
+                            ByteConcat@6579..6592
+                              LAngle@6579..6580 "<"
+                              DecimalIntegerLiteral@6580..6582 "00"
+                              Whitespace@6582..6583 " "
+                              DecimalIntegerLiteral@6583..6585 "00"
+                              Whitespace@6585..6586 " "
+                              DecimalIntegerLiteral@6586..6588 "00"
+                              Whitespace@6588..6589 " "
+                              DecimalIntegerLiteral@6589..6591 "00"
+                              RAngle@6591..6592 ">"
+                            Semicolon@6592..6593 ";"
+                          Whitespace@6593..6614 "\n                    "
+                          StructField@6614..6638
+                            Identifier@6614..6633 "allocated_data_size"
+                            Whitespace@6633..6634 " "
+                            NamedParseType@6634..6637
+                              Identifier@6634..6637 "u64"
+                            Semicolon@6637..6638 ";"
+                          Whitespace@6638..6659 "\n                    "
+                          StructField@6659..6673
+                            Identifier@6659..6668 "data_size"
+                            Whitespace@6668..6669 " "
+                            NamedParseType@6669..6672
+                              Identifier@6669..6672 "u64"
+                            Semicolon@6672..6673 ";"
+                          Whitespace@6673..6694 "\n                    "
+                          StructField@6694..6714
+                            Identifier@6694..6709 "valid_data_size"
+                            Whitespace@6709..6710 " "
+                            NamedParseType@6710..6713
+                              Identifier@6710..6713 "u64"
+                            Semicolon@6713..6714 ";"
+                          Whitespace@6714..6735 "\n                    "
+                          IfChain@6735..6838
+                            IfKw@6735..6737 "if"
+                            Whitespace@6737..6738 " "
+                            InfixExpr@6738..6764
+                              FieldAccess@6738..6760
+                                Dot@6738..6739 "."
+                                BareField@6739..6760
+                                  Identifier@6739..6760 "compression_unit_size"
+                              Whitespace@6760..6761 " "
+                              Op@6761..6762
+                                RAngle@6761..6762 ">"
+                              Whitespace@6762..6763 " "
+                              Atom@6763..6764
+                                DecimalIntegerLiteral@6763..6764 "0"
+                            Whitespace@6764..6765 " "
+                            StructBlock@6765..6838
+                              LBrace@6765..6766 "{"
+                              Whitespace@6766..6791 "\n                     ..."
+                              StructField@6791..6816
+                                Identifier@6791..6811 "total_allocated_size"
+                                Whitespace@6811..6812 " "
+                                NamedParseType@6812..6815
+                                  Identifier@6812..6815 "u64"
+                                Semicolon@6815..6816 ";"
+                              Whitespace@6816..6837 "\n                    "
+                              RBrace@6837..6838 "}"
+                          Whitespace@6838..6860 "\n\n                    "
+                          SeekToDeclaration@6860..6889
+                            ExclamationMark@6860..6861 "!"
+                            Identifier@6861..6865 "seek"
+                            LParen@6865..6866 "("
+                            Identifier@6866..6868 "to"
+                            Colon@6868..6869 ":"
+                            Whitespace@6869..6870 " "
+                            FieldAccess@6870..6887
+                              Dot@6870..6871 "."
+                              BareField@6871..6887
+                                Identifier@6871..6887 "data_runs_offset"
+                            RParen@6887..6888 ")"
+                            Semicolon@6888..6889 ";"
+                          Whitespace@6889..6910 "\n                    "
+                          StructField@6910..7271
+                            Identifier@6910..6919 "data_runs"
+                            Whitespace@6919..6920 " "
+                            RepeatParseType@6920..7270
+                              LBracket@6920..6921 "["
+                              AnonymousStructParseType@6921..7249
+                                StructBlock@6921..7249
+                                  LBrace@6921..6922 "{"
+                                  Whitespace@6922..6947 "\n                     ..."
+                                  StructField@6947..6963
+                                    Identifier@6947..6959 "_counts_byte"
+                                    Whitespace@6959..6960 " "
+                                    NamedParseType@6960..6962
+                                      Identifier@6960..6962 "u8"
+                                    Semicolon@6962..6963 ";"
+                                  Whitespace@6963..6989 "\n\n                    ..."
+                                  LetStatement@6989..7032
+                                    LetKw@6989..6992 "let"
+                                    Whitespace@6992..6993 " "
+                                    Identifier@6993..7009 "num_blocks_bytes"
+                                    Whitespace@7009..7010 " "
+                                    Equals@7010..7011 "="
+                                    Whitespace@7011..7012 " "
+                                    InfixExpr@7012..7031
+                                      FieldAccess@7012..7025
+                                        Dot@7012..7013 "."
+                                        BareField@7013..7025
+                                          Identifier@7013..7025 "_counts_byte"
+                                      Whitespace@7025..7026 " "
+                                      Op@7026..7027
+                                        Ampersand@7026..7027 "&"
+                                      Whitespace@7027..7028 " "
+                                      Atom@7028..7031
+                                        HexadecimalIntegerLiteral@7028..7031 "0xf"
+                                    Semicolon@7031..7032 ";"
+                                  Whitespace@7032..7057 "\n                     ..."
+                                  LetStatement@7057..7106
+                                    LetKw@7057..7060 "let"
+                                    Whitespace@7060..7061 " "
+                                    Identifier@7061..7076 "block_num_bytes"
+                                    Whitespace@7076..7077 " "
+                                    Equals@7077..7078 "="
+                                    Whitespace@7078..7079 " "
+                                    InfixExpr@7079..7105
+                                      ParenExpr@7079..7099
+                                        LParen@7079..7080 "("
+                                        InfixExpr@7080..7098
+                                          FieldAccess@7080..7093
+                                            Dot@7080..7081 "."
+                                            BareField@7081..7093
+                                              Identifier@7081..7093 "_counts_byte"
+                                          Whitespace@7093..7094 " "
+                                          Op@7094..7096
+                                            RAngle@7094..7095 ">"
+                                            RAngle@7095..7096 ">"
+                                          Whitespace@7096..7097 " "
+                                          Atom@7097..7098
+                                            DecimalIntegerLiteral@7097..7098 "4"
+                                        RParen@7098..7099 ")"
+                                      Whitespace@7099..7100 " "
+                                      Op@7100..7101
+                                        Ampersand@7100..7101 "&"
+                                      Whitespace@7101..7102 " "
+                                      Atom@7102..7105
+                                        HexadecimalIntegerLiteral@7102..7105 "0xf"
+                                    Semicolon@7105..7106 ";"
+                                  Whitespace@7106..7132 "\n\n                    ..."
+                                  StructField@7132..7168
+                                    Identifier@7132..7142 "num_blocks"
+                                    Whitespace@7142..7143 " "
+                                    DynamicSizeUIntParseType@7143..7167
+                                      Identifier@7143..7144 "u"
+                                      LParen@7144..7145 "("
+                                      InfixExpr@7145..7166
+                                        FieldAccess@7145..7162
+                                          Dot@7145..7146 "."
+                                          BareField@7146..7162
+                                            Identifier@7146..7162 "num_blocks_bytes"
+                                        Whitespace@7162..7163 " "
+                                        Op@7163..7164
+                                          Star@7163..7164 "*"
+                                        Whitespace@7164..7165 " "
+                                        Atom@7165..7166
+                                          DecimalIntegerLiteral@7165..7166 "8"
+                                      RParen@7166..7167 ")"
+                                    Semicolon@7167..7168 ";"
+                                  Whitespace@7168..7193 "\n                     ..."
+                                  StructField@7193..7227
+                                    Identifier@7193..7202 "block_num"
+                                    Whitespace@7202..7203 " "
+                                    DynamicSizeIntParseType@7203..7226
+                                      Identifier@7203..7204 "i"
+                                      LParen@7204..7205 "("
+                                      InfixExpr@7205..7225
+                                        FieldAccess@7205..7221
+                                          Dot@7205..7206 "."
+                                          BareField@7206..7221
+                                            Identifier@7206..7221 "block_num_bytes"
+                                        Whitespace@7221..7222 " "
+                                        Op@7222..7223
+                                          Star@7222..7223 "*"
+                                        Whitespace@7223..7224 " "
+                                        Atom@7224..7225
+                                          DecimalIntegerLiteral@7224..7225 "8"
+                                      RParen@7225..7226 ")"
+                                    Semicolon@7226..7227 ";"
+                                  Whitespace@7227..7248 "\n                    "
+                                  RBrace@7248..7249 "}"
+                              RBracket@7249..7250 "]"
+                              Whitespace@7250..7251 " "
+                              RepeatWhileDecl@7251..7270
+                                Identifier@7251..7256 "while"
+                                Whitespace@7256..7257 " "
+                                InfixExpr@7257..7270
+                                  PeekExpr@7257..7265
+                                    PeekKw@7257..7261 "peek"
+                                    LParen@7261..7262 "("
+                                    NamedParseType@7262..7264
+                                      Identifier@7262..7264 "u8"
+                                    RParen@7264..7265 ")"
+                                  Whitespace@7265..7266 " "
+                                  Op@7266..7268
+                                    ExclamationMark@7266..7267 "!"
+                                    Equals@7267..7268 "="
+                                  Whitespace@7268..7269 " "
+                                  Atom@7269..7270
+                                    DecimalIntegerLiteral@7269..7270 "0"
+                            Semicolon@7270..7271 ";"
+                          Whitespace@7271..7288 "\n                "
+                          RBrace@7288..7289 "}"
+                      Comma@7289..7290 ","
+                      Whitespace@7290..7303 "\n            "
+                      RBrace@7303..7304 "}"
+                    Semicolon@7304..7305 ";"
+                  Whitespace@7305..7314 "\n        "
+                  RBrace@7314..7315 "}"
+              Whitespace@7315..7324 "\n        "
+              SeekByDeclaration@7324..7341
+                ExclamationMark@7324..7325 "!"
+                Identifier@7325..7329 "seek"
+                LParen@7329..7330 "("
+                Identifier@7330..7332 "by"
+                Colon@7332..7333 ":"
+                Whitespace@7333..7334 " "
+                FieldAccess@7334..7339
+                  Dot@7334..7335 "."
+                  BareField@7335..7339
+                    Identifier@7335..7339 "size"
+                RParen@7339..7340 ")"
+                Semicolon@7340..7341 ";"
+              Whitespace@7341..7346 "\n    "
+              RBrace@7346..7347 "}"
+          RBracket@7347..7348 "]"
+          Whitespace@7348..7349 " "
+          RepeatWhileDecl@7349..7389
+            Identifier@7349..7354 "while"
+            Whitespace@7354..7355 " "
+            InfixExpr@7355..7389
+              PeekExpr@7355..7372
+                PeekKw@7355..7359 "peek"
+                LParen@7359..7360 "("
+                BytesParseType@7360..7371
+                  BytesKw@7360..7365 "bytes"
+                  Whitespace@7365..7366 " "
+                  RepeatLenDecl@7366..7371
+                    Identifier@7366..7369 "len"
+                    Whitespace@7369..7370 " "
+                    Atom@7370..7371
+                      DecimalIntegerLiteral@7370..7371 "4"
+                RParen@7371..7372 ")"
+              Whitespace@7372..7373 " "
+              Op@7373..7375
+                ExclamationMark@7373..7374 "!"
+                Equals@7374..7375 "="
+              Whitespace@7375..7376 " "
+              ByteConcat@7376..7389
+                LAngle@7376..7377 "<"
+                Identifier@7377..7379 "ff"
+                Whitespace@7379..7380 " "
+                Identifier@7380..7382 "ff"
+                Whitespace@7382..7383 " "
+                Identifier@7383..7385 "ff"
+                Whitespace@7385..7386 " "
+                Identifier@7386..7388 "ff"
+                RAngle@7388..7389 ">"
+        Semicolon@7389..7390 ";"
+      Whitespace@7390..7391 "\n"
+      RBrace@7391..7392 "}"
+  Whitespace@7392..7394 "\n\n"
+  Struct@7394..7493
+    StructKw@7394..7400 "struct"
+    Whitespace@7400..7401 " "
+    Identifier@7401..7415 "file_reference"
+    Whitespace@7415..7416 " "
+    StructBlock@7416..7493
+      LBrace@7416..7417 "{"
+      Whitespace@7417..7422 "\n    "
+      EndiannessDeclaration@7422..7440
+        ExclamationMark@7422..7423 "!"
+        Identifier@7423..7429 "endian"
+        LParen@7429..7430 "("
+        StringLiteral@7430..7438 "\"little\""
+        RParen@7438..7439 ")"
+        Semicolon@7439..7440 ";"
+      Whitespace@7440..7450 "\n    \n    "
+      StructField@7450..7466
+        Identifier@7450..7461 "entry_index"
+        Whitespace@7461..7462 " "
+        NamedParseType@7462..7465
+          Identifier@7462..7465 "u48"
+        Semicolon@7465..7466 ";"
+      Whitespace@7466..7471 "\n    "
+      StructField@7471..7491
+        Identifier@7471..7486 "sequence_number"
+        Whitespace@7486..7487 " "
+        NamedParseType@7487..7490
+          Identifier@7487..7490 "u16"
+        Semicolon@7490..7491 ";"
+      Whitespace@7491..7492 "\n"
+      RBrace@7492..7493 "}"
+  Whitespace@7493..7495 "\n\n"
+  Struct@7495..8536
+    StructKw@7495..7501 "struct"
+    Whitespace@7501..7502 " "
+    Identifier@7502..7521 "file_name_attribute"
+    Whitespace@7521..7522 " "
+    StructBlock@7522..8536
+      LBrace@7522..7523 "{"
+      Whitespace@7523..7528 "\n    "
+      EndiannessDeclaration@7528..7546
+        ExclamationMark@7528..7529 "!"
+        Identifier@7529..7535 "endian"
+        LParen@7535..7536 "("
+        StringLiteral@7536..7544 "\"little\""
+        RParen@7544..7545 ")"
+        Semicolon@7545..7546 ";"
+      Whitespace@7546..7552 "\n\n    "
+      StructField@7552..7589
+        Identifier@7552..7573 "parent_file_reference"
+        Whitespace@7573..7574 " "
+        NamedParseType@7574..7588
+          Identifier@7574..7588 "file_reference"
+        Semicolon@7588..7589 ";"
+      Whitespace@7589..7594 "\n    "
+      StructField@7594..7612
+        Identifier@7594..7607 "creation_time"
+        Whitespace@7607..7608 " "
+        NamedParseType@7608..7611
+          Identifier@7608..7611 "u64"
         Semicolon@7611..7612 ";"
       Whitespace@7612..7617 "\n    "
-      StructField@7617..7635
-        Identifier@7617..7630 "creation_time"
-        Whitespace@7630..7631 " "
-        NamedParseType@7631..7634
-          Identifier@7631..7634 "u64"
-        Semicolon@7634..7635 ";"
-      Whitespace@7635..7640 "\n    "
-      StructField@7640..7662
-        Identifier@7640..7657 "modification_time"
-        Whitespace@7657..7658 " "
-        NamedParseType@7658..7661
-          Identifier@7658..7661 "u64"
-        Semicolon@7661..7662 ";"
-      Whitespace@7662..7667 "\n    "
-      StructField@7667..7684
-        Identifier@7667..7679 "changed_time"
-        Whitespace@7679..7680 " "
-        NamedParseType@7680..7683
-          Identifier@7680..7683 "u64"
-        Semicolon@7683..7684 ";"
-      Whitespace@7684..7689 "\n    "
-      StructField@7689..7705
-        Identifier@7689..7700 "access_time"
-        Whitespace@7700..7701 " "
-        NamedParseType@7701..7704
-          Identifier@7701..7704 "u64"
-        Semicolon@7704..7705 ";"
-      Whitespace@7705..7710 "\n    "
-      StructField@7710..7734
-        Identifier@7710..7729 "allocated_file_size"
-        Whitespace@7729..7730 " "
-        NamedParseType@7730..7733
-          Identifier@7730..7733 "u64"
-        Semicolon@7733..7734 ";"
-      Whitespace@7734..7739 "\n    "
-      StructField@7739..7753
-        Identifier@7739..7748 "file_size"
-        Whitespace@7748..7749 " "
-        NamedParseType@7749..7752
-          Identifier@7749..7752 "u64"
-        Semicolon@7752..7753 ";"
-      Whitespace@7753..7758 "\n    "
-      StructField@7758..8337
-        Identifier@7758..7778 "file_attribute_flags"
-        Whitespace@7778..7779 " "
-        FlagsParseType@7779..8336
-          Identifier@7779..7784 "flags"
-          Whitespace@7784..7785 " "
-          NamedParseType@7785..7788
-            Identifier@7785..7788 "u32"
-          Whitespace@7788..7789 " "
-          LBrace@7789..7790 "{"
-          Whitespace@7790..7799 "\n        "
-          FlagsParseTypeArm@7799..7821
-            Identifier@7799..7807 "READONLY"
-            Whitespace@7807..7808 " "
-            Equals@7808..7809 "="
-            Whitespace@7809..7810 " "
-            FlagsParseTypeRawArm@7810..7820
-              Atom@7810..7820
-                HexadecimalIntegerLiteral@7810..7820 "0x00000001"
-            Comma@7820..7821 ","
-          Whitespace@7821..7830 "\n        "
-          FlagsParseTypeArm@7830..7850
-            Identifier@7830..7836 "HIDDEN"
-            Whitespace@7836..7837 " "
-            Equals@7837..7838 "="
-            Whitespace@7838..7839 " "
-            FlagsParseTypeRawArm@7839..7849
-              Atom@7839..7849
-                HexadecimalIntegerLiteral@7839..7849 "0x00000002"
-            Comma@7849..7850 ","
-          Whitespace@7850..7859 "\n        "
-          FlagsParseTypeArm@7859..7879
-            Identifier@7859..7865 "SYSTEM"
-            Whitespace@7865..7866 " "
-            Equals@7866..7867 "="
-            Whitespace@7867..7868 " "
-            FlagsParseTypeRawArm@7868..7878
-              Atom@7868..7878
-                HexadecimalIntegerLiteral@7868..7878 "0x00000004"
-            Comma@7878..7879 ","
-          Whitespace@7879..7888 "\n        "
-          FlagsParseTypeArm@7888..7908
-            Identifier@7888..7894 "VOLUME"
-            Whitespace@7894..7895 " "
-            Equals@7895..7896 "="
-            Whitespace@7896..7897 " "
-            FlagsParseTypeRawArm@7897..7907
-              Atom@7897..7907
-                HexadecimalIntegerLiteral@7897..7907 "0x00000008"
-            Comma@7907..7908 ","
-          Whitespace@7908..7917 "\n        "
-          FlagsParseTypeArm@7917..7940
-            Identifier@7917..7926 "DIRECTORY"
-            Whitespace@7926..7927 " "
-            Equals@7927..7928 "="
-            Whitespace@7928..7929 " "
-            FlagsParseTypeRawArm@7929..7939
-              Atom@7929..7939
-                HexadecimalIntegerLiteral@7929..7939 "0x00000010"
-            Comma@7939..7940 ","
-          Whitespace@7940..7949 "\n        "
-          FlagsParseTypeArm@7949..7970
-            Identifier@7949..7956 "ARCHIVE"
-            Whitespace@7956..7957 " "
-            Equals@7957..7958 "="
-            Whitespace@7958..7959 " "
-            FlagsParseTypeRawArm@7959..7969
-              Atom@7959..7969
-                HexadecimalIntegerLiteral@7959..7969 "0x00000020"
-            Comma@7969..7970 ","
-          Whitespace@7970..7979 "\n        "
-          FlagsParseTypeArm@7979..7999
-            Identifier@7979..7985 "DEVICE"
-            Whitespace@7985..7986 " "
-            Equals@7986..7987 "="
-            Whitespace@7987..7988 " "
-            FlagsParseTypeRawArm@7988..7998
-              Atom@7988..7998
-                HexadecimalIntegerLiteral@7988..7998 "0x00000040"
-            Comma@7998..7999 ","
-          Whitespace@7999..8008 "\n        "
-          FlagsParseTypeArm@8008..8028
-            Identifier@8008..8014 "NORMAL"
-            Whitespace@8014..8015 " "
-            Equals@8015..8016 "="
-            Whitespace@8016..8017 " "
-            FlagsParseTypeRawArm@8017..8027
-              Atom@8017..8027
-                HexadecimalIntegerLiteral@8017..8027 "0x00000080"
-            Comma@8027..8028 ","
-          Whitespace@8028..8037 "\n        "
-          FlagsParseTypeArm@8037..8060
-            Identifier@8037..8046 "TEMPORARY"
-            Whitespace@8046..8047 " "
-            Equals@8047..8048 "="
-            Whitespace@8048..8049 " "
-            FlagsParseTypeRawArm@8049..8059
-              Atom@8049..8059
-                HexadecimalIntegerLiteral@8049..8059 "0x00000100"
-            Comma@8059..8060 ","
-          Whitespace@8060..8069 "\n        "
-          FlagsParseTypeArm@8069..8094
-            Identifier@8069..8080 "SPARSE_FILE"
-            Whitespace@8080..8081 " "
-            Equals@8081..8082 "="
-            Whitespace@8082..8083 " "
-            FlagsParseTypeRawArm@8083..8093
-              Atom@8083..8093
-                HexadecimalIntegerLiteral@8083..8093 "0x00000200"
-            Comma@8093..8094 ","
-          Whitespace@8094..8103 "\n        "
-          FlagsParseTypeArm@8103..8130
-            Identifier@8103..8116 "REPARSE_POINT"
-            Whitespace@8116..8117 " "
-            Equals@8117..8118 "="
-            Whitespace@8118..8119 " "
-            FlagsParseTypeRawArm@8119..8129
-              Atom@8119..8129
-                HexadecimalIntegerLiteral@8119..8129 "0x00000400"
-            Comma@8129..8130 ","
-          Whitespace@8130..8139 "\n        "
-          FlagsParseTypeArm@8139..8163
-            Identifier@8139..8149 "COMPRESSED"
-            Whitespace@8149..8150 " "
-            Equals@8150..8151 "="
-            Whitespace@8151..8152 " "
-            FlagsParseTypeRawArm@8152..8162
-              Atom@8152..8162
-                HexadecimalIntegerLiteral@8152..8162 "0x00000800"
-            Comma@8162..8163 ","
-          Whitespace@8163..8172 "\n        "
-          FlagsParseTypeArm@8172..8193
-            Identifier@8172..8179 "OFFLINE"
-            Whitespace@8179..8180 " "
-            Equals@8180..8181 "="
-            Whitespace@8181..8182 " "
-            FlagsParseTypeRawArm@8182..8192
-              Atom@8182..8192
-                HexadecimalIntegerLiteral@8182..8192 "0x00001000"
-            Comma@8192..8193 ","
-          Whitespace@8193..8202 "\n        "
-          FlagsParseTypeArm@8202..8235
-            Identifier@8202..8221 "NOT_CONTENT_INDEXED"
-            Whitespace@8221..8222 " "
-            Equals@8222..8223 "="
-            Whitespace@8223..8224 " "
-            FlagsParseTypeRawArm@8224..8234
-              Atom@8224..8234
-                HexadecimalIntegerLiteral@8224..8234 "0x00002000"
-            Comma@8234..8235 ","
-          Whitespace@8235..8244 "\n        "
-          FlagsParseTypeArm@8244..8267
-            Identifier@8244..8253 "ENCRYPTED"
-            Whitespace@8253..8254 " "
-            Equals@8254..8255 "="
-            Whitespace@8255..8256 " "
-            FlagsParseTypeRawArm@8256..8266
-              Atom@8256..8266
-                HexadecimalIntegerLiteral@8256..8266 "0x00004000"
-            Comma@8266..8267 ","
-          Whitespace@8267..8276 "\n        "
-          FlagsParseTypeArm@8276..8297
-            Identifier@8276..8283 "VIRTUAL"
-            Whitespace@8283..8284 " "
-            Equals@8284..8285 "="
-            Whitespace@8285..8286 " "
-            FlagsParseTypeRawArm@8286..8296
-              Atom@8286..8296
-                HexadecimalIntegerLiteral@8286..8296 "0x00010000"
-            Comma@8296..8297 ","
-          Whitespace@8297..8306 "\n        "
-          FlagsParseTypeArm@8306..8330
-            Identifier@8306..8316 "INDEX_VIEW"
-            Whitespace@8316..8317 " "
-            Equals@8317..8318 "="
-            Whitespace@8318..8319 " "
-            FlagsParseTypeRawArm@8319..8329
-              Atom@8319..8329
-                HexadecimalIntegerLiteral@8319..8329 "0x20000000"
-            Comma@8329..8330 ","
-          Whitespace@8330..8335 "\n    "
-          RBrace@8335..8336 "}"
+      StructField@7617..7639
+        Identifier@7617..7634 "modification_time"
+        Whitespace@7634..7635 " "
+        NamedParseType@7635..7638
+          Identifier@7635..7638 "u64"
+        Semicolon@7638..7639 ";"
+      Whitespace@7639..7644 "\n    "
+      StructField@7644..7661
+        Identifier@7644..7656 "changed_time"
+        Whitespace@7656..7657 " "
+        NamedParseType@7657..7660
+          Identifier@7657..7660 "u64"
+        Semicolon@7660..7661 ";"
+      Whitespace@7661..7666 "\n    "
+      StructField@7666..7682
+        Identifier@7666..7677 "access_time"
+        Whitespace@7677..7678 " "
+        NamedParseType@7678..7681
+          Identifier@7678..7681 "u64"
+        Semicolon@7681..7682 ";"
+      Whitespace@7682..7687 "\n    "
+      StructField@7687..7711
+        Identifier@7687..7706 "allocated_file_size"
+        Whitespace@7706..7707 " "
+        NamedParseType@7707..7710
+          Identifier@7707..7710 "u64"
+        Semicolon@7710..7711 ";"
+      Whitespace@7711..7716 "\n    "
+      StructField@7716..7730
+        Identifier@7716..7725 "file_size"
+        Whitespace@7725..7726 " "
+        NamedParseType@7726..7729
+          Identifier@7726..7729 "u64"
+        Semicolon@7729..7730 ";"
+      Whitespace@7730..7735 "\n    "
+      StructField@7735..8314
+        Identifier@7735..7755 "file_attribute_flags"
+        Whitespace@7755..7756 " "
+        FlagsParseType@7756..8313
+          Identifier@7756..7761 "flags"
+          Whitespace@7761..7762 " "
+          NamedParseType@7762..7765
+            Identifier@7762..7765 "u32"
+          Whitespace@7765..7766 " "
+          LBrace@7766..7767 "{"
+          Whitespace@7767..7776 "\n        "
+          FlagsParseTypeArm@7776..7798
+            Identifier@7776..7784 "READONLY"
+            Whitespace@7784..7785 " "
+            Equals@7785..7786 "="
+            Whitespace@7786..7787 " "
+            FlagsParseTypeRawArm@7787..7797
+              Atom@7787..7797
+                HexadecimalIntegerLiteral@7787..7797 "0x00000001"
+            Comma@7797..7798 ","
+          Whitespace@7798..7807 "\n        "
+          FlagsParseTypeArm@7807..7827
+            Identifier@7807..7813 "HIDDEN"
+            Whitespace@7813..7814 " "
+            Equals@7814..7815 "="
+            Whitespace@7815..7816 " "
+            FlagsParseTypeRawArm@7816..7826
+              Atom@7816..7826
+                HexadecimalIntegerLiteral@7816..7826 "0x00000002"
+            Comma@7826..7827 ","
+          Whitespace@7827..7836 "\n        "
+          FlagsParseTypeArm@7836..7856
+            Identifier@7836..7842 "SYSTEM"
+            Whitespace@7842..7843 " "
+            Equals@7843..7844 "="
+            Whitespace@7844..7845 " "
+            FlagsParseTypeRawArm@7845..7855
+              Atom@7845..7855
+                HexadecimalIntegerLiteral@7845..7855 "0x00000004"
+            Comma@7855..7856 ","
+          Whitespace@7856..7865 "\n        "
+          FlagsParseTypeArm@7865..7885
+            Identifier@7865..7871 "VOLUME"
+            Whitespace@7871..7872 " "
+            Equals@7872..7873 "="
+            Whitespace@7873..7874 " "
+            FlagsParseTypeRawArm@7874..7884
+              Atom@7874..7884
+                HexadecimalIntegerLiteral@7874..7884 "0x00000008"
+            Comma@7884..7885 ","
+          Whitespace@7885..7894 "\n        "
+          FlagsParseTypeArm@7894..7917
+            Identifier@7894..7903 "DIRECTORY"
+            Whitespace@7903..7904 " "
+            Equals@7904..7905 "="
+            Whitespace@7905..7906 " "
+            FlagsParseTypeRawArm@7906..7916
+              Atom@7906..7916
+                HexadecimalIntegerLiteral@7906..7916 "0x00000010"
+            Comma@7916..7917 ","
+          Whitespace@7917..7926 "\n        "
+          FlagsParseTypeArm@7926..7947
+            Identifier@7926..7933 "ARCHIVE"
+            Whitespace@7933..7934 " "
+            Equals@7934..7935 "="
+            Whitespace@7935..7936 " "
+            FlagsParseTypeRawArm@7936..7946
+              Atom@7936..7946
+                HexadecimalIntegerLiteral@7936..7946 "0x00000020"
+            Comma@7946..7947 ","
+          Whitespace@7947..7956 "\n        "
+          FlagsParseTypeArm@7956..7976
+            Identifier@7956..7962 "DEVICE"
+            Whitespace@7962..7963 " "
+            Equals@7963..7964 "="
+            Whitespace@7964..7965 " "
+            FlagsParseTypeRawArm@7965..7975
+              Atom@7965..7975
+                HexadecimalIntegerLiteral@7965..7975 "0x00000040"
+            Comma@7975..7976 ","
+          Whitespace@7976..7985 "\n        "
+          FlagsParseTypeArm@7985..8005
+            Identifier@7985..7991 "NORMAL"
+            Whitespace@7991..7992 " "
+            Equals@7992..7993 "="
+            Whitespace@7993..7994 " "
+            FlagsParseTypeRawArm@7994..8004
+              Atom@7994..8004
+                HexadecimalIntegerLiteral@7994..8004 "0x00000080"
+            Comma@8004..8005 ","
+          Whitespace@8005..8014 "\n        "
+          FlagsParseTypeArm@8014..8037
+            Identifier@8014..8023 "TEMPORARY"
+            Whitespace@8023..8024 " "
+            Equals@8024..8025 "="
+            Whitespace@8025..8026 " "
+            FlagsParseTypeRawArm@8026..8036
+              Atom@8026..8036
+                HexadecimalIntegerLiteral@8026..8036 "0x00000100"
+            Comma@8036..8037 ","
+          Whitespace@8037..8046 "\n        "
+          FlagsParseTypeArm@8046..8071
+            Identifier@8046..8057 "SPARSE_FILE"
+            Whitespace@8057..8058 " "
+            Equals@8058..8059 "="
+            Whitespace@8059..8060 " "
+            FlagsParseTypeRawArm@8060..8070
+              Atom@8060..8070
+                HexadecimalIntegerLiteral@8060..8070 "0x00000200"
+            Comma@8070..8071 ","
+          Whitespace@8071..8080 "\n        "
+          FlagsParseTypeArm@8080..8107
+            Identifier@8080..8093 "REPARSE_POINT"
+            Whitespace@8093..8094 " "
+            Equals@8094..8095 "="
+            Whitespace@8095..8096 " "
+            FlagsParseTypeRawArm@8096..8106
+              Atom@8096..8106
+                HexadecimalIntegerLiteral@8096..8106 "0x00000400"
+            Comma@8106..8107 ","
+          Whitespace@8107..8116 "\n        "
+          FlagsParseTypeArm@8116..8140
+            Identifier@8116..8126 "COMPRESSED"
+            Whitespace@8126..8127 " "
+            Equals@8127..8128 "="
+            Whitespace@8128..8129 " "
+            FlagsParseTypeRawArm@8129..8139
+              Atom@8129..8139
+                HexadecimalIntegerLiteral@8129..8139 "0x00000800"
+            Comma@8139..8140 ","
+          Whitespace@8140..8149 "\n        "
+          FlagsParseTypeArm@8149..8170
+            Identifier@8149..8156 "OFFLINE"
+            Whitespace@8156..8157 " "
+            Equals@8157..8158 "="
+            Whitespace@8158..8159 " "
+            FlagsParseTypeRawArm@8159..8169
+              Atom@8159..8169
+                HexadecimalIntegerLiteral@8159..8169 "0x00001000"
+            Comma@8169..8170 ","
+          Whitespace@8170..8179 "\n        "
+          FlagsParseTypeArm@8179..8212
+            Identifier@8179..8198 "NOT_CONTENT_INDEXED"
+            Whitespace@8198..8199 " "
+            Equals@8199..8200 "="
+            Whitespace@8200..8201 " "
+            FlagsParseTypeRawArm@8201..8211
+              Atom@8201..8211
+                HexadecimalIntegerLiteral@8201..8211 "0x00002000"
+            Comma@8211..8212 ","
+          Whitespace@8212..8221 "\n        "
+          FlagsParseTypeArm@8221..8244
+            Identifier@8221..8230 "ENCRYPTED"
+            Whitespace@8230..8231 " "
+            Equals@8231..8232 "="
+            Whitespace@8232..8233 " "
+            FlagsParseTypeRawArm@8233..8243
+              Atom@8233..8243
+                HexadecimalIntegerLiteral@8233..8243 "0x00004000"
+            Comma@8243..8244 ","
+          Whitespace@8244..8253 "\n        "
+          FlagsParseTypeArm@8253..8274
+            Identifier@8253..8260 "VIRTUAL"
+            Whitespace@8260..8261 " "
+            Equals@8261..8262 "="
+            Whitespace@8262..8263 " "
+            FlagsParseTypeRawArm@8263..8273
+              Atom@8263..8273
+                HexadecimalIntegerLiteral@8263..8273 "0x00010000"
+            Comma@8273..8274 ","
+          Whitespace@8274..8283 "\n        "
+          FlagsParseTypeArm@8283..8307
+            Identifier@8283..8293 "INDEX_VIEW"
+            Whitespace@8293..8294 " "
+            Equals@8294..8295 "="
+            Whitespace@8295..8296 " "
+            FlagsParseTypeRawArm@8296..8306
+              Atom@8296..8306
+                HexadecimalIntegerLiteral@8296..8306 "0x20000000"
+            Comma@8306..8307 ","
+          Whitespace@8307..8312 "\n    "
+          RBrace@8312..8313 "}"
+        Semicolon@8313..8314 ";"
+      Whitespace@8314..8319 "\n    "
+      StructField@8319..8337
+        Identifier@8319..8332 "extended_data"
+        Whitespace@8332..8333 " "
+        NamedParseType@8333..8336
+          Identifier@8333..8336 "u32"
         Semicolon@8336..8337 ";"
       Whitespace@8337..8342 "\n    "
-      StructField@8342..8360
-        Identifier@8342..8355 "extended_data"
-        Whitespace@8355..8356 " "
-        NamedParseType@8356..8359
-          Identifier@8356..8359 "u32"
-        Semicolon@8359..8360 ";"
-      Whitespace@8360..8365 "\n    "
-      StructField@8365..8385
-        Identifier@8365..8381 "name_string_size"
-        Whitespace@8381..8382 " "
-        NamedParseType@8382..8384
-          Identifier@8382..8384 "u8"
-        Semicolon@8384..8385 ";"
-      Whitespace@8385..8390 "\n    "
-      StructField@8390..8515
-        Identifier@8390..8399 "namespace"
-        Whitespace@8399..8400 " "
-        EnumParseType@8400..8514
-          EnumKw@8400..8404 "enum"
-          Whitespace@8404..8405 " "
-          NamedParseType@8405..8407
-            Identifier@8405..8407 "u8"
-          Whitespace@8407..8408 " "
-          LBrace@8408..8409 "{"
-          Whitespace@8409..8418 "\n        "
-          EnumParseTypeArm@8418..8428
-            Identifier@8418..8423 "POSIX"
-            Whitespace@8423..8424 " "
-            Equals@8424..8425 "="
-            Whitespace@8425..8426 " "
-            Atom@8426..8427
-              DecimalIntegerLiteral@8426..8427 "0"
-            Comma@8427..8428 ","
-          Whitespace@8428..8437 "\n        "
-          EnumParseTypeArm@8437..8456
-            Identifier@8437..8451 "FILE_NAME_NTFS"
-            Whitespace@8451..8452 " "
-            Equals@8452..8453 "="
-            Whitespace@8453..8454 " "
-            Atom@8454..8455
-              DecimalIntegerLiteral@8454..8455 "1"
-            Comma@8455..8456 ","
-          Whitespace@8456..8465 "\n        "
-          EnumParseTypeArm@8465..8483
-            Identifier@8465..8478 "FILE_NAME_DOS"
-            Whitespace@8478..8479 " "
-            Equals@8479..8480 "="
+      StructField@8342..8362
+        Identifier@8342..8358 "name_string_size"
+        Whitespace@8358..8359 " "
+        NamedParseType@8359..8361
+          Identifier@8359..8361 "u8"
+        Semicolon@8361..8362 ";"
+      Whitespace@8362..8367 "\n    "
+      StructField@8367..8492
+        Identifier@8367..8376 "namespace"
+        Whitespace@8376..8377 " "
+        EnumParseType@8377..8491
+          EnumKw@8377..8381 "enum"
+          Whitespace@8381..8382 " "
+          NamedParseType@8382..8384
+            Identifier@8382..8384 "u8"
+          Whitespace@8384..8385 " "
+          LBrace@8385..8386 "{"
+          Whitespace@8386..8395 "\n        "
+          EnumParseTypeArm@8395..8405
+            Identifier@8395..8400 "POSIX"
+            Whitespace@8400..8401 " "
+            Equals@8401..8402 "="
+            Whitespace@8402..8403 " "
+            Atom@8403..8404
+              DecimalIntegerLiteral@8403..8404 "0"
+            Comma@8404..8405 ","
+          Whitespace@8405..8414 "\n        "
+          EnumParseTypeArm@8414..8433
+            Identifier@8414..8428 "FILE_NAME_NTFS"
+            Whitespace@8428..8429 " "
+            Equals@8429..8430 "="
+            Whitespace@8430..8431 " "
+            Atom@8431..8432
+              DecimalIntegerLiteral@8431..8432 "1"
+            Comma@8432..8433 ","
+          Whitespace@8433..8442 "\n        "
+          EnumParseTypeArm@8442..8460
+            Identifier@8442..8455 "FILE_NAME_DOS"
+            Whitespace@8455..8456 " "
+            Equals@8456..8457 "="
+            Whitespace@8457..8458 " "
+            Atom@8458..8459
+              DecimalIntegerLiteral@8458..8459 "2"
+            Comma@8459..8460 ","
+          Whitespace@8460..8469 "\n        "
+          EnumParseTypeArm@8469..8485
+            Identifier@8469..8480 "DOS_WINDOWS"
             Whitespace@8480..8481 " "
-            Atom@8481..8482
-              DecimalIntegerLiteral@8481..8482 "2"
-            Comma@8482..8483 ","
-          Whitespace@8483..8492 "\n        "
-          EnumParseTypeArm@8492..8508
-            Identifier@8492..8503 "DOS_WINDOWS"
-            Whitespace@8503..8504 " "
-            Equals@8504..8505 "="
-            Whitespace@8505..8506 " "
-            Atom@8506..8507
-              DecimalIntegerLiteral@8506..8507 "3"
-            Comma@8507..8508 ","
-          Whitespace@8508..8513 "\n    "
-          RBrace@8513..8514 "}"
-        Semicolon@8514..8515 ";"
-      Whitespace@8515..8520 "\n    "
-      StructField@8520..8557
-        Identifier@8520..8524 "name"
-        Whitespace@8524..8525 " "
-        BytesParseType@8525..8556
-          BytesKw@8525..8530 "bytes"
-          Whitespace@8530..8531 " "
-          RepeatLenDecl@8531..8556
-            Identifier@8531..8534 "len"
-            Whitespace@8534..8535 " "
-            InfixExpr@8535..8556
-              FieldAccess@8535..8552
-                Dot@8535..8536 "."
-                BareField@8536..8552
-                  Identifier@8536..8552 "name_string_size"
-              Whitespace@8552..8553 " "
-              Op@8553..8554
-                Star@8553..8554 "*"
-              Whitespace@8554..8555 " "
-              Atom@8555..8556
-                DecimalIntegerLiteral@8555..8556 "2"
-        Semicolon@8556..8557 ";"
-      Whitespace@8557..8558 "\n"
-      RBrace@8558..8559 "}"
-  Whitespace@8559..8561 "\n\n"
-  Struct@8561..8949
-    StructKw@8561..8567 "struct"
-    Whitespace@8567..8568 " "
-    Identifier@8568..8588 "index_root_attribute"
-    Whitespace@8588..8589 " "
-    StructBlock@8589..8949
-      LBrace@8589..8590 "{"
-      Whitespace@8590..8595 "\n    "
-      EndiannessDeclaration@8595..8613
-        ExclamationMark@8595..8596 "!"
-        Identifier@8596..8602 "endian"
-        LParen@8602..8603 "("
-        StringLiteral@8603..8611 "\"little\""
-        RParen@8611..8612 ")"
-        Semicolon@8612..8613 ";"
-      Whitespace@8613..8619 "\n\n    "
-      StructField@8619..8638
-        Identifier@8619..8633 "attribute_type"
-        Whitespace@8633..8634 " "
-        NamedParseType@8634..8637
-          Identifier@8634..8637 "u32"
-        Semicolon@8637..8638 ";"
-      Whitespace@8638..8643 "\n    "
-      StructField@8643..8662
-        Identifier@8643..8657 "collation_type"
-        Whitespace@8657..8658 " "
-        NamedParseType@8658..8661
-          Identifier@8658..8661 "u32"
-        Semicolon@8661..8662 ";"
-      Whitespace@8662..8667 "\n    "
-      StructField@8667..8688
-        Identifier@8667..8683 "index_entry_size"
-        Whitespace@8683..8684 " "
-        NamedParseType@8684..8687
-          Identifier@8684..8687 "u32"
-        Semicolon@8687..8688 ";"
-      Whitespace@8688..8693 "\n    "
-      StructField@8693..8734
-        Identifier@8693..8729 "index_entry_number_of ..."
-        Whitespace@8729..8730 " "
-        NamedParseType@8730..8733
-          Identifier@8730..8733 "u32"
-        Semicolon@8733..8734 ";"
-      Whitespace@8734..8739 "\n    "
-      StructField@8739..8947
-        Identifier@8739..8756 "index_node_header"
-        Whitespace@8756..8757 " "
-        AnonymousStructParseType@8757..8946
-          StructBlock@8757..8946
-            LBrace@8757..8758 "{"
-            Whitespace@8758..8767 "\n        "
-            StructField@8767..8791
-              Identifier@8767..8786 "index_values_offset"
-              Whitespace@8786..8787 " "
-              NamedParseType@8787..8790
-                Identifier@8787..8790 "u32"
-              Semicolon@8790..8791 ";"
-            Whitespace@8791..8800 "\n        "
-            StructField@8800..8820
-              Identifier@8800..8815 "index_node_size"
-              Whitespace@8815..8816 " "
-              NamedParseType@8816..8819
-                Identifier@8816..8819 "u32"
-              Semicolon@8819..8820 ";"
-            Whitespace@8820..8829 "\n        "
-            StructField@8829..8859
-              Identifier@8829..8854 "allocated_index_node_ ..."
-              Whitespace@8854..8855 " "
-              NamedParseType@8855..8858
-                Identifier@8855..8858 "u32"
-              Semicolon@8858..8859 ";"
-            Whitespace@8859..8868 "\n        "
-            StructField@8868..8940
-              Identifier@8868..8884 "index_node_flags"
-              Whitespace@8884..8885 " "
-              FlagsParseType@8885..8939
-                Identifier@8885..8890 "flags"
-                Whitespace@8890..8891 " "
-                NamedParseType@8891..8894
-                  Identifier@8891..8894 "u32"
-                Whitespace@8894..8895 " "
-                LBrace@8895..8896 "{"
-                Whitespace@8896..8909 "\n            "
-                FlagsParseTypeArm@8909..8929
-                  Identifier@8909..8915 "BRANCH"
-                  Whitespace@8915..8916 " "
-                  Equals@8916..8917 "="
-                  Whitespace@8917..8918 " "
-                  FlagsParseTypeRawArm@8918..8928
-                    Atom@8918..8928
-                      HexadecimalIntegerLiteral@8918..8928 "0x00000001"
-                  Comma@8928..8929 ","
-                Whitespace@8929..8938 "\n        "
-                RBrace@8938..8939 "}"
-              Semicolon@8939..8940 ";"
-            Whitespace@8940..8945 "\n    "
-            RBrace@8945..8946 "}"
-        Semicolon@8946..8947 ";"
-      Whitespace@8947..8948 "\n"
-      RBrace@8948..8949 "}"
-  Whitespace@8949..8950 "\n"
+            Equals@8481..8482 "="
+            Whitespace@8482..8483 " "
+            Atom@8483..8484
+              DecimalIntegerLiteral@8483..8484 "3"
+            Comma@8484..8485 ","
+          Whitespace@8485..8490 "\n    "
+          RBrace@8490..8491 "}"
+        Semicolon@8491..8492 ";"
+      Whitespace@8492..8497 "\n    "
+      StructField@8497..8534
+        Identifier@8497..8501 "name"
+        Whitespace@8501..8502 " "
+        BytesParseType@8502..8533
+          BytesKw@8502..8507 "bytes"
+          Whitespace@8507..8508 " "
+          RepeatLenDecl@8508..8533
+            Identifier@8508..8511 "len"
+            Whitespace@8511..8512 " "
+            InfixExpr@8512..8533
+              FieldAccess@8512..8529
+                Dot@8512..8513 "."
+                BareField@8513..8529
+                  Identifier@8513..8529 "name_string_size"
+              Whitespace@8529..8530 " "
+              Op@8530..8531
+                Star@8530..8531 "*"
+              Whitespace@8531..8532 " "
+              Atom@8532..8533
+                DecimalIntegerLiteral@8532..8533 "2"
+        Semicolon@8533..8534 ";"
+      Whitespace@8534..8535 "\n"
+      RBrace@8535..8536 "}"
+  Whitespace@8536..8538 "\n\n"
+  Struct@8538..8926
+    StructKw@8538..8544 "struct"
+    Whitespace@8544..8545 " "
+    Identifier@8545..8565 "index_root_attribute"
+    Whitespace@8565..8566 " "
+    StructBlock@8566..8926
+      LBrace@8566..8567 "{"
+      Whitespace@8567..8572 "\n    "
+      EndiannessDeclaration@8572..8590
+        ExclamationMark@8572..8573 "!"
+        Identifier@8573..8579 "endian"
+        LParen@8579..8580 "("
+        StringLiteral@8580..8588 "\"little\""
+        RParen@8588..8589 ")"
+        Semicolon@8589..8590 ";"
+      Whitespace@8590..8596 "\n\n    "
+      StructField@8596..8615
+        Identifier@8596..8610 "attribute_type"
+        Whitespace@8610..8611 " "
+        NamedParseType@8611..8614
+          Identifier@8611..8614 "u32"
+        Semicolon@8614..8615 ";"
+      Whitespace@8615..8620 "\n    "
+      StructField@8620..8639
+        Identifier@8620..8634 "collation_type"
+        Whitespace@8634..8635 " "
+        NamedParseType@8635..8638
+          Identifier@8635..8638 "u32"
+        Semicolon@8638..8639 ";"
+      Whitespace@8639..8644 "\n    "
+      StructField@8644..8665
+        Identifier@8644..8660 "index_entry_size"
+        Whitespace@8660..8661 " "
+        NamedParseType@8661..8664
+          Identifier@8661..8664 "u32"
+        Semicolon@8664..8665 ";"
+      Whitespace@8665..8670 "\n    "
+      StructField@8670..8711
+        Identifier@8670..8706 "index_entry_number_of ..."
+        Whitespace@8706..8707 " "
+        NamedParseType@8707..8710
+          Identifier@8707..8710 "u32"
+        Semicolon@8710..8711 ";"
+      Whitespace@8711..8716 "\n    "
+      StructField@8716..8924
+        Identifier@8716..8733 "index_node_header"
+        Whitespace@8733..8734 " "
+        AnonymousStructParseType@8734..8923
+          StructBlock@8734..8923
+            LBrace@8734..8735 "{"
+            Whitespace@8735..8744 "\n        "
+            StructField@8744..8768
+              Identifier@8744..8763 "index_values_offset"
+              Whitespace@8763..8764 " "
+              NamedParseType@8764..8767
+                Identifier@8764..8767 "u32"
+              Semicolon@8767..8768 ";"
+            Whitespace@8768..8777 "\n        "
+            StructField@8777..8797
+              Identifier@8777..8792 "index_node_size"
+              Whitespace@8792..8793 " "
+              NamedParseType@8793..8796
+                Identifier@8793..8796 "u32"
+              Semicolon@8796..8797 ";"
+            Whitespace@8797..8806 "\n        "
+            StructField@8806..8836
+              Identifier@8806..8831 "allocated_index_node_ ..."
+              Whitespace@8831..8832 " "
+              NamedParseType@8832..8835
+                Identifier@8832..8835 "u32"
+              Semicolon@8835..8836 ";"
+            Whitespace@8836..8845 "\n        "
+            StructField@8845..8917
+              Identifier@8845..8861 "index_node_flags"
+              Whitespace@8861..8862 " "
+              FlagsParseType@8862..8916
+                Identifier@8862..8867 "flags"
+                Whitespace@8867..8868 " "
+                NamedParseType@8868..8871
+                  Identifier@8868..8871 "u32"
+                Whitespace@8871..8872 " "
+                LBrace@8872..8873 "{"
+                Whitespace@8873..8886 "\n            "
+                FlagsParseTypeArm@8886..8906
+                  Identifier@8886..8892 "BRANCH"
+                  Whitespace@8892..8893 " "
+                  Equals@8893..8894 "="
+                  Whitespace@8894..8895 " "
+                  FlagsParseTypeRawArm@8895..8905
+                    Atom@8895..8905
+                      HexadecimalIntegerLiteral@8895..8905 "0x00000001"
+                  Comma@8905..8906 ","
+                Whitespace@8906..8915 "\n        "
+                RBrace@8915..8916 "}"
+              Semicolon@8916..8917 ";"
+            Whitespace@8917..8922 "\n    "
+            RBrace@8922..8923 "}"
+        Semicolon@8923..8924 ";"
+      Whitespace@8924..8925 "\n"
+      RBrace@8925..8926 "}"
+  Whitespace@8926..8927 "\n"
 
 --- diagnostics ---
 no diagnostics

@@ -3,7 +3,7 @@ struct superblock {
 	
 	!recover(at: 4096);
 		
-	scope at $offset until $offset + 4096 {
+	scope len 4096 {
 		checksum bytes len 32;
 		fs_uuid bytes len 16;
 		physical_address u64;
@@ -61,14 +61,14 @@ struct superblock {
 		chunk_root_level u8;
 		log_root_level u8;
 		dev_item dev_item;
-		scope at $offset {
+		scope {
 			label bytes while $len < 0x100 && peek(u8) != 0;
 		}
 		!seek(by: 0x100);
 		cache_generation u64;
 		uuid_tree_generation u64;
 		reserved bytes len 0xf0;
-		scope at $offset until $offset + .sys_chunk_array_size {
+		scope len .sys_chunk_array_size {
 			system_chunks [{
 				key key;
 				chunk chunk_item;
@@ -110,7 +110,7 @@ struct superblock {
 struct page {
 	!endian("little");
 	
-	scope at $offset until 16384 {
+	scope len 16384 {
 		checksum bytes len 32;
 		fs_uuid bytes len 16;
 		logical_address u64;
@@ -193,7 +193,7 @@ struct key_value_pair {
 	data_offset u32;
 	data_size u32;
 
-	scope at 0x65 + .data_offset until 0x65 + .data_offset + .data_size {
+	scope at 0x65 + .data_offset len .data_size {
 		data switch .key.item_type {
 			enum.inode_item => inode_item,
 			enum.inode_ref => inode_ref,
