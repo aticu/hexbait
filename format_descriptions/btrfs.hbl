@@ -335,7 +335,21 @@ struct chunk_item {
 	size_of_chunk u64;
 	root_ref u64;
 	stripe_len u64;
-	type u64;
+	type flags u64 {
+		data = 0x1,
+		system = 0x2,
+		metadata = 0x4,
+		raid0 = 0x8,
+		raid1 = 0x10,
+		dup = 0x20,
+		raid10 = 0x40,
+		raid5 = 0x80,
+		raid6 = 0x100,
+		raid1c3 = 0x200,
+		raid1c4 = 0x400,
+		remapped = 0x800,
+		metadata_remap = 0x1000,
+	};
 	optimal_io_align u32;
 	optimal_io_width u32;
 	min_io_size u32;

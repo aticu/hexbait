@@ -1,9 +1,9 @@
 ---
 source: hexbait-lang/tests/parser.rs
-expression: "struct superblock {\n\t!endian(\"little\");\n\t\n\t!recover(at: 4096);\n\t\t\n\tscope len 4096 {\n\t\tchecksum bytes len 32;\n\t\tfs_uuid bytes len 16;\n\t\tphysical_address u64;\n\t\tflags u64;\n\t\tmagic bytes = \"_BHRfS_M\";\n\t\tgeneration u64;\n\t\tlogical_address_of_root_tree_root u64;\n\t\tlogical_address_of_chunk_tree_root u64;\n\t\tlogical_address_of_log_tree_root u64;\n\t\tlog_root_transid u64;\n\t\ttotal_bytes u64;\n\t\tbytes_used u64;\n\t\troot_dir_objectid u64;\n\t\tnum_devices u64;\n\t\tsectorsize u32;\n\t\tnodesize u32;\n\t\tleafsize u32;\n\t\tstripesize u32;\n\t\tsys_chunk_array_size u32;\n\t\tchunk_root_generation u64;\n\t\tcompat_flags flags u64 {};\n\t\tcompat_ro_flags flags u64 {\n\t\t\tfree_space_tree = 0x1,\n\t\t\tfree_space_tree_valid = 0x2,\n\t\t\tverity = 0x4,\n\t\t\tblock_group_tree = 0x8,\n\t\t};\n\t\tincompat_flags flags u64 {\n\t\t\tmixed_backref = 0x1,\n\t\t\tdefault_subvol = 0x2,\n\t\t\tmixed_groups = 0x4,\n\t\t\tcompress_lzo = 0x8,\n\t\t\tcompress_zstd = 0x10,\n\t\t\tbig_metadata = 0x20,\n\t\t\textended_iref = 0x40,\n\t\t\traid56 = 0x80,\n\t\t\tskinny_metadata = 0x100,\n\t\t\tno_holes = 0x200,\n\t\t\tmetadata_uuid = 0x400,\n\t\t\traid1c34 = 0x800,\n\t\t\tzoned = 0x1000,\n\t\t\textent_tree_v2 = 0x2000,\n\t\t\traid_stripe_tree = 0x4000,\n\t\t\tencrypt = 0x8000,\n\t\t\tsimple_quota = 0x100000,\n\t\t\tremap_tree = 0x200000,\n\t\t};\n\t\tcsum_type enum u16 {\n\t\t\tcrc32 = 0,\n\t\t\txxhash = 1,\n\t\t\tsha256 = 2,\n\t\t\tblake2 = 3,\n\t\t};\n\t\troot_level u8;\n\t\tchunk_root_level u8;\n\t\tlog_root_level u8;\n\t\tdev_item dev_item;\n\t\tscope {\n\t\t\tlabel bytes while $len < 0x100 && peek(u8) != 0;\n\t\t}\n\t\t!seek(by: 0x100);\n\t\tcache_generation u64;\n\t\tuuid_tree_generation u64;\n\t\treserved bytes len 0xf0;\n\t\tscope len .sys_chunk_array_size {\n\t\t\tsystem_chunks [{\n\t\t\t\tkey key;\n\t\t\t\tchunk chunk_item;\n\t\t\t}] while $offset < .sys_chunk_array_size;\n\t\t}\n\t\t!seek(by: 0x800);\n\t\tbackup_roots [{\n\t\t\troot_address u64;\n\t\t\troot_generation u64;\n\t\t\tchunk_address u64;\n\t\t\tchunk_generation u64;\n\t\t\textent_address u64;\n\t\t\textent_generation u64;\n\t\t\tfs_address u64;\n\t\t\tfs_generation u64;\n\t\t\tdev_address u64;\n\t\t\tdev_generation u64;\n\t\t\tcsum_address u64;\n\t\t\tcsum_generation u64;\n\n\t\t\ttotal_bytes u64;\n\t\t\tbytes_used u64;\n\t\t\tnum_devices u64;\n\t\t\tunused1 bytes len 32;\n\n\t\t\troot_level u8;\n\t\t\tchunk_level u8;\n\t\t\textent_level u8;\n\t\t\tfs_level u8;\n\t\t\tdev_level u8;\n\t\t\tcsum_level u8;\n\n\t\t\tunused2 bytes len 10;\n\t\t}] len 4;\n\t\tunused bytes len 0x235;\n\t}\n}\n\nstruct page {\n\t!endian(\"little\");\n\t\n\tscope len 16384 {\n\t\tchecksum bytes len 32;\n\t\tfs_uuid bytes len 16;\n\t\tlogical_address u64;\n\t\tflags u56;\n\t\tbackref u8;\n\t\tchunk_tree_uuid bytes len 16;\n\t\tgeneration u64;\n\t\ttree_id enum i64 {\n\t\t\troot_tree = 1,\n\t\t\textent_tree = 2,\n\t\t\tchunk_tree = 3,\n\t\t\tdev_tree = 4,\n\t\t\tfs_tree = 5,\n\t\t\tcsum_tree = 7,\n\t\t\tquota_tree = 8,\n\t\t\tuuid_tree = 9,\n\t\t\tfree_space_tree = 10,\n\t\t};\n\t\tnumber_of_items u32;\n\t\tlevel u8;\n\n\t\tnodes switch .level {\n\t\t\t0 => [key_value_pair] len .number_of_items,\n\t\t\t_ => [{\n\t\t\t\tkey key;\n\t\t\t\tblock_number u64;\n\t\t\t\tgeneration u64;\n\t\t\t}] len .number_of_items,\n\t\t};\n\t}\n}\n\nstruct key {\n\t!endian(\"little\");\n\n\tobject_id u64;\n\titem_type enum u8 {\n\t\tinode_item = 0x01,\n\t\tinode_ref = 0x0c,\n\t\tinode_extref = 0x0d,\n\t\txattr_item = 0x18,\n\t\tverity_desc = 0x24,\n\t\tverity_merkle = 0x25,\n\t\torphan_item = 0x30,\n\t\tdir_log_item = 0x3c,\n\t\tdir_log_index = 0x48,\n\t\tdir_item = 0x54,\n\t\tdir_index = 0x60,\n\t\textent_data = 0x6c,\n\t\textent_csum = 0x80,\n\t\troot_item = 0x84,\n\t\troot_backref = 0x90,\n\t\troot_ref = 0x9c,\n\t\textent_item = 0xa8,\n\t\tmetadata_item = 0xa9,\n\t\ttree_block_ref = 0xb0,\n\t\textent_ref_v0 = 0xb4,\n\t\tshared_block_ref = 0xb6,\n\t\tshared_data_ref = 0xb8,\n\t\tblock_grou_item = 0xc0,\n\t\tdev_extent = 0xcc,\n\t\tdev_item = 0xd8,\n\t\tchunk_item = 0xe4,\n\t\tstring_item = 0xfd,\n\t};\n\toffset u64;\n}\n\nstruct timestamp {\n\t!endian(\"little\");\n\n\tseconds i64;\n\tnanoseconds u32;\n}\n\nstruct key_value_pair {\n\t!endian(\"little\");\n\n\tkey key;\n\tdata_offset u32;\n\tdata_size u32;\n\n\tscope at 0x65 + .data_offset len .data_size {\n\t\tdata switch .key.item_type {\n\t\t\tenum.inode_item => inode_item,\n\t\t\tenum.inode_ref => inode_ref,\n\t\t\tenum.xattr_item => dir_item,\n\t\t\tenum.dir_item => [dir_item] while $offset != $scopelen,\n\t\t\tenum.dir_index => dir_item,\n\t\t\tenum.extent_data => extent_data,\n\t\t\tenum.root_item => root_item,\n\t\t\tenum.dev_extent => dev_extent,\n\t\t\tenum.dev_item => dev_item,\n\t\t\tenum.chunk_item => chunk_item,\n\t\t\t_ => bytes len .data_size,\n\t\t};\n\t}\n}\n\nstruct inode_item {\n\t!endian(\"little\");\n\t\n\tgeneration u64;\n\ttransid u64;\n\tsize u64;\n\tallocated_size u64;\n\tblock_group u64;\n\tnlink u32;\n\tuid u32;\n\tgid u32;\n\tmode u32;\n\trdev u64;\n\tflags u64;\n\tsequence u64;\n\treserved bytes len 32;\n\tatime timestamp;\n\tctime timestamp;\n\tmtime timestamp;\n\totime timestamp;\n}\n\nstruct inode_ref {\n\t!endian(\"little\");\n\t\n\tindex_in_dir u64;\n\tname_len u16;\n\tname bytes len .name_len;\n}\n\nstruct dir_item {\n\t!endian(\"little\");\n\t\n\tkey key;\n\ttrans_id u64;\n\tdata_len u16;\n\tname_len u16;\n\ttype enum u8 {\n\t\tunknown = 0,\n\t\treg_file = 1,\n\t\tdir = 2,\n\t\tchrdev = 3,\n\t\tblkdev = 4,\n\t\tfifo = 5,\n\t\tsock = 6,\n\t\tsymlink = 7,\n\t\txattr = 8,\n\t};\n\tname bytes len .name_len;\n\tdata bytes len .data_len;\n}\n\nstruct extent_data {\n\t!endian(\"little\");\n\t\n\tgeneration u64;\n\tsize_of_decoded_extent u64;\n\tcompression u8;\n\tencryption u8;\n\tother_encoding u16;\n\ttype enum u8 {\n\t\tinline = 0,\n\t\tregular = 1,\n\t\tpreallocated = 2,\n\t};\n\tcontent switch .type {\n\t\tenum.inline => bytes len $scopelen - 0x15,\n\t\t_ => {\n\t\t\tlogical_address u64;\n\t\t\tsize_of_extent u64;\n\t\t\toffset_within_extent u64;\n\t\t\tlogical_number_of_bytes_in_file u64;\n\t\t},\n\t};\n}\n\nstruct root_item {\n\t!endian(\"little\");\n\n\tinode inode_item;\n\tgeneration u64;\n\troot_dir_id u64;\n\tlogical_address u64;\n\tbyte_limit u64;\n\tbytes_used u64;\n\tlast_snapshot u64;\n\tflags u64;\n\trefs u32;\n}\n\nstruct dev_extent {\n\t!endian(\"little\");\n\n\tchunk_tree u64;\n\tchunk_object_id u64;\n\tlogical_address u64;\n\tsize_in_bytes u64;\n\tchunk_tree_uuid bytes len 16;\n}\n\nstruct dev_item {\n\t!endian(\"little\");\n\n\tdevice_id u64;\n\tnumber_of_bytes u64;\n\tnumber_of_bytes_used u64;\n\toptimal_io_align u32;\n\toptimal_io_width u32;\n\tminimal_io_size u32;\n\ttype u64;\n\tgeneration u64;\n\tstart_offset u64;\n\tdev_group u32;\n\tseek_speed u8;\n\tbandwidth u8;\n\tdevice_uuid bytes len 16;\n\tfs_uuid bytes len 16;\n}\n\nstruct chunk_item {\n\t!endian(\"little\");\n\n\tsize_of_chunk u64;\n\troot_ref u64;\n\tstripe_len u64;\n\ttype u64;\n\toptimal_io_align u32;\n\toptimal_io_width u32;\n\tmin_io_size u32;\n\tnumber_of_stripes u16;\n\tsub_stripes u16;\n\tstripes [{\n\t\tdevice_id u64;\n\t\toffset u64;\n\t\tdevice_uuid bytes len 16;\n\t}] len .number_of_stripes;\n}\n"
+expression: "struct superblock {\n\t!endian(\"little\");\n\t\n\t!recover(at: 4096);\n\t\t\n\tscope len 4096 {\n\t\tchecksum bytes len 32;\n\t\tfs_uuid bytes len 16;\n\t\tphysical_address u64;\n\t\tflags u64;\n\t\tmagic bytes = \"_BHRfS_M\";\n\t\tgeneration u64;\n\t\tlogical_address_of_root_tree_root u64;\n\t\tlogical_address_of_chunk_tree_root u64;\n\t\tlogical_address_of_log_tree_root u64;\n\t\tlog_root_transid u64;\n\t\ttotal_bytes u64;\n\t\tbytes_used u64;\n\t\troot_dir_objectid u64;\n\t\tnum_devices u64;\n\t\tsectorsize u32;\n\t\tnodesize u32;\n\t\tleafsize u32;\n\t\tstripesize u32;\n\t\tsys_chunk_array_size u32;\n\t\tchunk_root_generation u64;\n\t\tcompat_flags flags u64 {};\n\t\tcompat_ro_flags flags u64 {\n\t\t\tfree_space_tree = 0x1,\n\t\t\tfree_space_tree_valid = 0x2,\n\t\t\tverity = 0x4,\n\t\t\tblock_group_tree = 0x8,\n\t\t};\n\t\tincompat_flags flags u64 {\n\t\t\tmixed_backref = 0x1,\n\t\t\tdefault_subvol = 0x2,\n\t\t\tmixed_groups = 0x4,\n\t\t\tcompress_lzo = 0x8,\n\t\t\tcompress_zstd = 0x10,\n\t\t\tbig_metadata = 0x20,\n\t\t\textended_iref = 0x40,\n\t\t\traid56 = 0x80,\n\t\t\tskinny_metadata = 0x100,\n\t\t\tno_holes = 0x200,\n\t\t\tmetadata_uuid = 0x400,\n\t\t\traid1c34 = 0x800,\n\t\t\tzoned = 0x1000,\n\t\t\textent_tree_v2 = 0x2000,\n\t\t\traid_stripe_tree = 0x4000,\n\t\t\tencrypt = 0x8000,\n\t\t\tsimple_quota = 0x100000,\n\t\t\tremap_tree = 0x200000,\n\t\t};\n\t\tcsum_type enum u16 {\n\t\t\tcrc32 = 0,\n\t\t\txxhash = 1,\n\t\t\tsha256 = 2,\n\t\t\tblake2 = 3,\n\t\t};\n\t\troot_level u8;\n\t\tchunk_root_level u8;\n\t\tlog_root_level u8;\n\t\tdev_item dev_item;\n\t\tscope {\n\t\t\tlabel bytes while $len < 0x100 && peek(u8) != 0;\n\t\t}\n\t\t!seek(by: 0x100);\n\t\tcache_generation u64;\n\t\tuuid_tree_generation u64;\n\t\treserved bytes len 0xf0;\n\t\tscope len .sys_chunk_array_size {\n\t\t\tsystem_chunks [{\n\t\t\t\tkey key;\n\t\t\t\tchunk chunk_item;\n\t\t\t}] while $offset < .sys_chunk_array_size;\n\t\t}\n\t\t!seek(by: 0x800);\n\t\tbackup_roots [{\n\t\t\troot_address u64;\n\t\t\troot_generation u64;\n\t\t\tchunk_address u64;\n\t\t\tchunk_generation u64;\n\t\t\textent_address u64;\n\t\t\textent_generation u64;\n\t\t\tfs_address u64;\n\t\t\tfs_generation u64;\n\t\t\tdev_address u64;\n\t\t\tdev_generation u64;\n\t\t\tcsum_address u64;\n\t\t\tcsum_generation u64;\n\n\t\t\ttotal_bytes u64;\n\t\t\tbytes_used u64;\n\t\t\tnum_devices u64;\n\t\t\tunused1 bytes len 32;\n\n\t\t\troot_level u8;\n\t\t\tchunk_level u8;\n\t\t\textent_level u8;\n\t\t\tfs_level u8;\n\t\t\tdev_level u8;\n\t\t\tcsum_level u8;\n\n\t\t\tunused2 bytes len 10;\n\t\t}] len 4;\n\t\tunused bytes len 0x235;\n\t}\n}\n\nstruct page {\n\t!endian(\"little\");\n\t\n\tscope len 16384 {\n\t\tchecksum bytes len 32;\n\t\tfs_uuid bytes len 16;\n\t\tlogical_address u64;\n\t\tflags u56;\n\t\tbackref u8;\n\t\tchunk_tree_uuid bytes len 16;\n\t\tgeneration u64;\n\t\ttree_id enum i64 {\n\t\t\troot_tree = 1,\n\t\t\textent_tree = 2,\n\t\t\tchunk_tree = 3,\n\t\t\tdev_tree = 4,\n\t\t\tfs_tree = 5,\n\t\t\tcsum_tree = 7,\n\t\t\tquota_tree = 8,\n\t\t\tuuid_tree = 9,\n\t\t\tfree_space_tree = 10,\n\t\t};\n\t\tnumber_of_items u32;\n\t\tlevel u8;\n\n\t\tnodes switch .level {\n\t\t\t0 => [key_value_pair] len .number_of_items,\n\t\t\t_ => [{\n\t\t\t\tkey key;\n\t\t\t\tblock_number u64;\n\t\t\t\tgeneration u64;\n\t\t\t}] len .number_of_items,\n\t\t};\n\t}\n}\n\nstruct key {\n\t!endian(\"little\");\n\n\tobject_id u64;\n\titem_type enum u8 {\n\t\tinode_item = 0x01,\n\t\tinode_ref = 0x0c,\n\t\tinode_extref = 0x0d,\n\t\txattr_item = 0x18,\n\t\tverity_desc = 0x24,\n\t\tverity_merkle = 0x25,\n\t\torphan_item = 0x30,\n\t\tdir_log_item = 0x3c,\n\t\tdir_log_index = 0x48,\n\t\tdir_item = 0x54,\n\t\tdir_index = 0x60,\n\t\textent_data = 0x6c,\n\t\textent_csum = 0x80,\n\t\troot_item = 0x84,\n\t\troot_backref = 0x90,\n\t\troot_ref = 0x9c,\n\t\textent_item = 0xa8,\n\t\tmetadata_item = 0xa9,\n\t\ttree_block_ref = 0xb0,\n\t\textent_ref_v0 = 0xb4,\n\t\tshared_block_ref = 0xb6,\n\t\tshared_data_ref = 0xb8,\n\t\tblock_grou_item = 0xc0,\n\t\tdev_extent = 0xcc,\n\t\tdev_item = 0xd8,\n\t\tchunk_item = 0xe4,\n\t\tstring_item = 0xfd,\n\t};\n\toffset u64;\n}\n\nstruct timestamp {\n\t!endian(\"little\");\n\n\tseconds i64;\n\tnanoseconds u32;\n}\n\nstruct key_value_pair {\n\t!endian(\"little\");\n\n\tkey key;\n\tdata_offset u32;\n\tdata_size u32;\n\n\tscope at 0x65 + .data_offset len .data_size {\n\t\tdata switch .key.item_type {\n\t\t\tenum.inode_item => inode_item,\n\t\t\tenum.inode_ref => inode_ref,\n\t\t\tenum.xattr_item => dir_item,\n\t\t\tenum.dir_item => [dir_item] while $offset != $scopelen,\n\t\t\tenum.dir_index => dir_item,\n\t\t\tenum.extent_data => extent_data,\n\t\t\tenum.root_item => root_item,\n\t\t\tenum.dev_extent => dev_extent,\n\t\t\tenum.dev_item => dev_item,\n\t\t\tenum.chunk_item => chunk_item,\n\t\t\t_ => bytes len .data_size,\n\t\t};\n\t}\n}\n\nstruct inode_item {\n\t!endian(\"little\");\n\t\n\tgeneration u64;\n\ttransid u64;\n\tsize u64;\n\tallocated_size u64;\n\tblock_group u64;\n\tnlink u32;\n\tuid u32;\n\tgid u32;\n\tmode u32;\n\trdev u64;\n\tflags u64;\n\tsequence u64;\n\treserved bytes len 32;\n\tatime timestamp;\n\tctime timestamp;\n\tmtime timestamp;\n\totime timestamp;\n}\n\nstruct inode_ref {\n\t!endian(\"little\");\n\t\n\tindex_in_dir u64;\n\tname_len u16;\n\tname bytes len .name_len;\n}\n\nstruct dir_item {\n\t!endian(\"little\");\n\t\n\tkey key;\n\ttrans_id u64;\n\tdata_len u16;\n\tname_len u16;\n\ttype enum u8 {\n\t\tunknown = 0,\n\t\treg_file = 1,\n\t\tdir = 2,\n\t\tchrdev = 3,\n\t\tblkdev = 4,\n\t\tfifo = 5,\n\t\tsock = 6,\n\t\tsymlink = 7,\n\t\txattr = 8,\n\t};\n\tname bytes len .name_len;\n\tdata bytes len .data_len;\n}\n\nstruct extent_data {\n\t!endian(\"little\");\n\t\n\tgeneration u64;\n\tsize_of_decoded_extent u64;\n\tcompression u8;\n\tencryption u8;\n\tother_encoding u16;\n\ttype enum u8 {\n\t\tinline = 0,\n\t\tregular = 1,\n\t\tpreallocated = 2,\n\t};\n\tcontent switch .type {\n\t\tenum.inline => bytes len $scopelen - 0x15,\n\t\t_ => {\n\t\t\tlogical_address u64;\n\t\t\tsize_of_extent u64;\n\t\t\toffset_within_extent u64;\n\t\t\tlogical_number_of_bytes_in_file u64;\n\t\t},\n\t};\n}\n\nstruct root_item {\n\t!endian(\"little\");\n\n\tinode inode_item;\n\tgeneration u64;\n\troot_dir_id u64;\n\tlogical_address u64;\n\tbyte_limit u64;\n\tbytes_used u64;\n\tlast_snapshot u64;\n\tflags u64;\n\trefs u32;\n}\n\nstruct dev_extent {\n\t!endian(\"little\");\n\n\tchunk_tree u64;\n\tchunk_object_id u64;\n\tlogical_address u64;\n\tsize_in_bytes u64;\n\tchunk_tree_uuid bytes len 16;\n}\n\nstruct dev_item {\n\t!endian(\"little\");\n\n\tdevice_id u64;\n\tnumber_of_bytes u64;\n\tnumber_of_bytes_used u64;\n\toptimal_io_align u32;\n\toptimal_io_width u32;\n\tminimal_io_size u32;\n\ttype u64;\n\tgeneration u64;\n\tstart_offset u64;\n\tdev_group u32;\n\tseek_speed u8;\n\tbandwidth u8;\n\tdevice_uuid bytes len 16;\n\tfs_uuid bytes len 16;\n}\n\nstruct chunk_item {\n\t!endian(\"little\");\n\n\tsize_of_chunk u64;\n\troot_ref u64;\n\tstripe_len u64;\n\ttype flags u64 {\n\t\tdata = 0x1,\n\t\tsystem = 0x2,\n\t\tmetadata = 0x4,\n\t\traid0 = 0x8,\n\t\traid1 = 0x10,\n\t\tdup = 0x20,\n\t\traid10 = 0x40,\n\t\traid5 = 0x80,\n\t\traid6 = 0x100,\n\t\traid1c3 = 0x200,\n\t\traid1c4 = 0x400,\n\t\tremapped = 0x800,\n\t\tmetadata_remap = 0x1000,\n\t};\n\toptimal_io_align u32;\n\toptimal_io_width u32;\n\tmin_io_size u32;\n\tnumber_of_stripes u16;\n\tsub_stripes u16;\n\tstripes [{\n\t\tdevice_id u64;\n\t\toffset u64;\n\t\tdevice_uuid bytes len 16;\n\t}] len .number_of_stripes;\n}\n"
 input_file: format_descriptions/btrfs.hbl
 ---
-File@0..6295
+File@0..6534
   Struct@0..2248
     StructKw@0..6 "struct"
     Whitespace@6..7 " "
@@ -2581,12 +2581,12 @@ File@0..6295
       Whitespace@5980..5981 "\n"
       RBrace@5981..5982 "}"
   Whitespace@5982..5984 "\n\n"
-  Struct@5984..6294
+  Struct@5984..6533
     StructKw@5984..5990 "struct"
     Whitespace@5990..5991 " "
     Identifier@5991..6001 "chunk_item"
     Whitespace@6001..6002 " "
-    StructBlock@6002..6294
+    StructBlock@6002..6533
       LBrace@6002..6003 "{"
       Whitespace@6003..6005 "\n\t"
       EndiannessDeclaration@6005..6023
@@ -2618,98 +2618,235 @@ File@0..6295
           Identifier@6072..6075 "u64"
         Semicolon@6075..6076 ";"
       Whitespace@6076..6078 "\n\t"
-      StructField@6078..6087
+      StructField@6078..6326
         Identifier@6078..6082 "type"
         Whitespace@6082..6083 " "
-        NamedParseType@6083..6086
-          Identifier@6083..6086 "u64"
-        Semicolon@6086..6087 ";"
-      Whitespace@6087..6089 "\n\t"
-      StructField@6089..6110
-        Identifier@6089..6105 "optimal_io_align"
-        Whitespace@6105..6106 " "
-        NamedParseType@6106..6109
-          Identifier@6106..6109 "u32"
-        Semicolon@6109..6110 ";"
-      Whitespace@6110..6112 "\n\t"
-      StructField@6112..6133
-        Identifier@6112..6128 "optimal_io_width"
-        Whitespace@6128..6129 " "
-        NamedParseType@6129..6132
-          Identifier@6129..6132 "u32"
-        Semicolon@6132..6133 ";"
-      Whitespace@6133..6135 "\n\t"
-      StructField@6135..6151
-        Identifier@6135..6146 "min_io_size"
-        Whitespace@6146..6147 " "
-        NamedParseType@6147..6150
-          Identifier@6147..6150 "u32"
-        Semicolon@6150..6151 ";"
-      Whitespace@6151..6153 "\n\t"
-      StructField@6153..6175
-        Identifier@6153..6170 "number_of_stripes"
-        Whitespace@6170..6171 " "
-        NamedParseType@6171..6174
-          Identifier@6171..6174 "u16"
-        Semicolon@6174..6175 ";"
-      Whitespace@6175..6177 "\n\t"
-      StructField@6177..6193
-        Identifier@6177..6188 "sub_stripes"
-        Whitespace@6188..6189 " "
-        NamedParseType@6189..6192
-          Identifier@6189..6192 "u16"
-        Semicolon@6192..6193 ";"
-      Whitespace@6193..6195 "\n\t"
-      StructField@6195..6292
-        Identifier@6195..6202 "stripes"
-        Whitespace@6202..6203 " "
-        RepeatParseType@6203..6291
-          LBracket@6203..6204 "["
-          AnonymousStructParseType@6204..6267
-            StructBlock@6204..6267
-              LBrace@6204..6205 "{"
-              Whitespace@6205..6208 "\n\t\t"
-              StructField@6208..6222
-                Identifier@6208..6217 "device_id"
-                Whitespace@6217..6218 " "
-                NamedParseType@6218..6221
-                  Identifier@6218..6221 "u64"
-                Semicolon@6221..6222 ";"
-              Whitespace@6222..6225 "\n\t\t"
-              StructField@6225..6236
-                Identifier@6225..6231 "offset"
-                Whitespace@6231..6232 " "
-                NamedParseType@6232..6235
-                  Identifier@6232..6235 "u64"
-                Semicolon@6235..6236 ";"
-              Whitespace@6236..6239 "\n\t\t"
-              StructField@6239..6264
-                Identifier@6239..6250 "device_uuid"
-                Whitespace@6250..6251 " "
-                BytesParseType@6251..6263
-                  BytesKw@6251..6256 "bytes"
-                  Whitespace@6256..6257 " "
-                  RepeatLenDecl@6257..6263
-                    Identifier@6257..6260 "len"
-                    Whitespace@6260..6261 " "
-                    Atom@6261..6263
-                      DecimalIntegerLiteral@6261..6263 "16"
-                Semicolon@6263..6264 ";"
-              Whitespace@6264..6266 "\n\t"
-              RBrace@6266..6267 "}"
-          RBracket@6267..6268 "]"
-          Whitespace@6268..6269 " "
-          RepeatLenDecl@6269..6291
-            Identifier@6269..6272 "len"
-            Whitespace@6272..6273 " "
-            FieldAccess@6273..6291
-              Dot@6273..6274 "."
-              BareField@6274..6291
-                Identifier@6274..6291 "number_of_stripes"
-        Semicolon@6291..6292 ";"
-      Whitespace@6292..6293 "\n"
-      RBrace@6293..6294 "}"
-  Whitespace@6294..6295 "\n"
+        FlagsParseType@6083..6325
+          Identifier@6083..6088 "flags"
+          Whitespace@6088..6089 " "
+          NamedParseType@6089..6092
+            Identifier@6089..6092 "u64"
+          Whitespace@6092..6093 " "
+          LBrace@6093..6094 "{"
+          Whitespace@6094..6097 "\n\t\t"
+          FlagsParseTypeArm@6097..6108
+            Identifier@6097..6101 "data"
+            Whitespace@6101..6102 " "
+            Equals@6102..6103 "="
+            Whitespace@6103..6104 " "
+            FlagsParseTypeRawArm@6104..6107
+              Atom@6104..6107
+                HexadecimalIntegerLiteral@6104..6107 "0x1"
+            Comma@6107..6108 ","
+          Whitespace@6108..6111 "\n\t\t"
+          FlagsParseTypeArm@6111..6124
+            Identifier@6111..6117 "system"
+            Whitespace@6117..6118 " "
+            Equals@6118..6119 "="
+            Whitespace@6119..6120 " "
+            FlagsParseTypeRawArm@6120..6123
+              Atom@6120..6123
+                HexadecimalIntegerLiteral@6120..6123 "0x2"
+            Comma@6123..6124 ","
+          Whitespace@6124..6127 "\n\t\t"
+          FlagsParseTypeArm@6127..6142
+            Identifier@6127..6135 "metadata"
+            Whitespace@6135..6136 " "
+            Equals@6136..6137 "="
+            Whitespace@6137..6138 " "
+            FlagsParseTypeRawArm@6138..6141
+              Atom@6138..6141
+                HexadecimalIntegerLiteral@6138..6141 "0x4"
+            Comma@6141..6142 ","
+          Whitespace@6142..6145 "\n\t\t"
+          FlagsParseTypeArm@6145..6157
+            Identifier@6145..6150 "raid0"
+            Whitespace@6150..6151 " "
+            Equals@6151..6152 "="
+            Whitespace@6152..6153 " "
+            FlagsParseTypeRawArm@6153..6156
+              Atom@6153..6156
+                HexadecimalIntegerLiteral@6153..6156 "0x8"
+            Comma@6156..6157 ","
+          Whitespace@6157..6160 "\n\t\t"
+          FlagsParseTypeArm@6160..6173
+            Identifier@6160..6165 "raid1"
+            Whitespace@6165..6166 " "
+            Equals@6166..6167 "="
+            Whitespace@6167..6168 " "
+            FlagsParseTypeRawArm@6168..6172
+              Atom@6168..6172
+                HexadecimalIntegerLiteral@6168..6172 "0x10"
+            Comma@6172..6173 ","
+          Whitespace@6173..6176 "\n\t\t"
+          FlagsParseTypeArm@6176..6187
+            Identifier@6176..6179 "dup"
+            Whitespace@6179..6180 " "
+            Equals@6180..6181 "="
+            Whitespace@6181..6182 " "
+            FlagsParseTypeRawArm@6182..6186
+              Atom@6182..6186
+                HexadecimalIntegerLiteral@6182..6186 "0x20"
+            Comma@6186..6187 ","
+          Whitespace@6187..6190 "\n\t\t"
+          FlagsParseTypeArm@6190..6204
+            Identifier@6190..6196 "raid10"
+            Whitespace@6196..6197 " "
+            Equals@6197..6198 "="
+            Whitespace@6198..6199 " "
+            FlagsParseTypeRawArm@6199..6203
+              Atom@6199..6203
+                HexadecimalIntegerLiteral@6199..6203 "0x40"
+            Comma@6203..6204 ","
+          Whitespace@6204..6207 "\n\t\t"
+          FlagsParseTypeArm@6207..6220
+            Identifier@6207..6212 "raid5"
+            Whitespace@6212..6213 " "
+            Equals@6213..6214 "="
+            Whitespace@6214..6215 " "
+            FlagsParseTypeRawArm@6215..6219
+              Atom@6215..6219
+                HexadecimalIntegerLiteral@6215..6219 "0x80"
+            Comma@6219..6220 ","
+          Whitespace@6220..6223 "\n\t\t"
+          FlagsParseTypeArm@6223..6237
+            Identifier@6223..6228 "raid6"
+            Whitespace@6228..6229 " "
+            Equals@6229..6230 "="
+            Whitespace@6230..6231 " "
+            FlagsParseTypeRawArm@6231..6236
+              Atom@6231..6236
+                HexadecimalIntegerLiteral@6231..6236 "0x100"
+            Comma@6236..6237 ","
+          Whitespace@6237..6240 "\n\t\t"
+          FlagsParseTypeArm@6240..6256
+            Identifier@6240..6247 "raid1c3"
+            Whitespace@6247..6248 " "
+            Equals@6248..6249 "="
+            Whitespace@6249..6250 " "
+            FlagsParseTypeRawArm@6250..6255
+              Atom@6250..6255
+                HexadecimalIntegerLiteral@6250..6255 "0x200"
+            Comma@6255..6256 ","
+          Whitespace@6256..6259 "\n\t\t"
+          FlagsParseTypeArm@6259..6275
+            Identifier@6259..6266 "raid1c4"
+            Whitespace@6266..6267 " "
+            Equals@6267..6268 "="
+            Whitespace@6268..6269 " "
+            FlagsParseTypeRawArm@6269..6274
+              Atom@6269..6274
+                HexadecimalIntegerLiteral@6269..6274 "0x400"
+            Comma@6274..6275 ","
+          Whitespace@6275..6278 "\n\t\t"
+          FlagsParseTypeArm@6278..6295
+            Identifier@6278..6286 "remapped"
+            Whitespace@6286..6287 " "
+            Equals@6287..6288 "="
+            Whitespace@6288..6289 " "
+            FlagsParseTypeRawArm@6289..6294
+              Atom@6289..6294
+                HexadecimalIntegerLiteral@6289..6294 "0x800"
+            Comma@6294..6295 ","
+          Whitespace@6295..6298 "\n\t\t"
+          FlagsParseTypeArm@6298..6322
+            Identifier@6298..6312 "metadata_remap"
+            Whitespace@6312..6313 " "
+            Equals@6313..6314 "="
+            Whitespace@6314..6315 " "
+            FlagsParseTypeRawArm@6315..6321
+              Atom@6315..6321
+                HexadecimalIntegerLiteral@6315..6321 "0x1000"
+            Comma@6321..6322 ","
+          Whitespace@6322..6324 "\n\t"
+          RBrace@6324..6325 "}"
+        Semicolon@6325..6326 ";"
+      Whitespace@6326..6328 "\n\t"
+      StructField@6328..6349
+        Identifier@6328..6344 "optimal_io_align"
+        Whitespace@6344..6345 " "
+        NamedParseType@6345..6348
+          Identifier@6345..6348 "u32"
+        Semicolon@6348..6349 ";"
+      Whitespace@6349..6351 "\n\t"
+      StructField@6351..6372
+        Identifier@6351..6367 "optimal_io_width"
+        Whitespace@6367..6368 " "
+        NamedParseType@6368..6371
+          Identifier@6368..6371 "u32"
+        Semicolon@6371..6372 ";"
+      Whitespace@6372..6374 "\n\t"
+      StructField@6374..6390
+        Identifier@6374..6385 "min_io_size"
+        Whitespace@6385..6386 " "
+        NamedParseType@6386..6389
+          Identifier@6386..6389 "u32"
+        Semicolon@6389..6390 ";"
+      Whitespace@6390..6392 "\n\t"
+      StructField@6392..6414
+        Identifier@6392..6409 "number_of_stripes"
+        Whitespace@6409..6410 " "
+        NamedParseType@6410..6413
+          Identifier@6410..6413 "u16"
+        Semicolon@6413..6414 ";"
+      Whitespace@6414..6416 "\n\t"
+      StructField@6416..6432
+        Identifier@6416..6427 "sub_stripes"
+        Whitespace@6427..6428 " "
+        NamedParseType@6428..6431
+          Identifier@6428..6431 "u16"
+        Semicolon@6431..6432 ";"
+      Whitespace@6432..6434 "\n\t"
+      StructField@6434..6531
+        Identifier@6434..6441 "stripes"
+        Whitespace@6441..6442 " "
+        RepeatParseType@6442..6530
+          LBracket@6442..6443 "["
+          AnonymousStructParseType@6443..6506
+            StructBlock@6443..6506
+              LBrace@6443..6444 "{"
+              Whitespace@6444..6447 "\n\t\t"
+              StructField@6447..6461
+                Identifier@6447..6456 "device_id"
+                Whitespace@6456..6457 " "
+                NamedParseType@6457..6460
+                  Identifier@6457..6460 "u64"
+                Semicolon@6460..6461 ";"
+              Whitespace@6461..6464 "\n\t\t"
+              StructField@6464..6475
+                Identifier@6464..6470 "offset"
+                Whitespace@6470..6471 " "
+                NamedParseType@6471..6474
+                  Identifier@6471..6474 "u64"
+                Semicolon@6474..6475 ";"
+              Whitespace@6475..6478 "\n\t\t"
+              StructField@6478..6503
+                Identifier@6478..6489 "device_uuid"
+                Whitespace@6489..6490 " "
+                BytesParseType@6490..6502
+                  BytesKw@6490..6495 "bytes"
+                  Whitespace@6495..6496 " "
+                  RepeatLenDecl@6496..6502
+                    Identifier@6496..6499 "len"
+                    Whitespace@6499..6500 " "
+                    Atom@6500..6502
+                      DecimalIntegerLiteral@6500..6502 "16"
+                Semicolon@6502..6503 ";"
+              Whitespace@6503..6505 "\n\t"
+              RBrace@6505..6506 "}"
+          RBracket@6506..6507 "]"
+          Whitespace@6507..6508 " "
+          RepeatLenDecl@6508..6530
+            Identifier@6508..6511 "len"
+            Whitespace@6511..6512 " "
+            FieldAccess@6512..6530
+              Dot@6512..6513 "."
+              BareField@6513..6530
+                Identifier@6513..6530 "number_of_stripes"
+        Semicolon@6530..6531 ";"
+      Whitespace@6531..6532 "\n"
+      RBrace@6532..6533 "}"
+  Whitespace@6533..6534 "\n"
 
 --- diagnostics ---
 no diagnostics
