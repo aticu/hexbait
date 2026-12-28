@@ -232,6 +232,10 @@ fn byte_context_menu(ui: &mut Ui, state: &mut State, input: &Input, offset: Abso
             if ui.button("Escaped hex").clicked() {
                 ui.ctx().copy_text(render_selection(
                     |byte| match byte {
+                        b'\\' => "\\\\".to_string(),
+                        b'\n' => "\\n".to_string(),
+                        b'\r' => "\\r".to_string(),
+                        b'\t' => "\\t".to_string(),
                         0x20..=0x7e => format!("{}", byte as char),
                         _ => {
                             format!("\\x{byte:02x}")
