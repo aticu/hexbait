@@ -187,6 +187,29 @@ impl ParseContext<'_> {
 
                 Ok(struct_ref.field(&field.inner))
             }
+            ExprKind::Index { list, index } => {
+                let list = self.eval_expr(list, cursor, struct_ctx, additional_ctx)?;
+                let index = self.eval_expr(index, cursor, struct_ctx, additional_ctx)?;
+                let mut provenance = Provenance::empty();
+                provenance += &list.provenance;
+                provenance += &index.provenance;
+
+                let list = list.kind.expect_array();
+                let index = index.kind.expect_int();
+                let elem = if let Ok(index) = usize::try_from(index)
+                    && let Some(elem) = list.get(index)
+                {
+                    elem.clone()
+                } else {
+                    return Err(self.diagnostics.new_err(
+                        "list index out of range".to_string(),
+                        provenance,
+                        expr.span,
+                    ));
+                };
+
+                Ok(elem)
+            }
             ExprKind::Peek { ty, offset } => {
                 let mut cursor = if let Some(offset_expr) = offset {
                     let offset = self.eval_expr(offset_expr, cursor, struct_ctx, additional_ctx)?;

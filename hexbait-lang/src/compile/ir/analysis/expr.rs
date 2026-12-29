@@ -51,6 +51,7 @@ impl Env<'_> {
             ExprKind::FieldAccess { struct_ref, field } => {
                 self.check_field_access(ctx, struct_ref, field, extra_ctx)
             }
+            ExprKind::Index { list, index } => self.check_index_expr(ctx, list, index, extra_ctx),
             ExprKind::UnOp { op, operand } => self.check_unop(ctx, op, operand, extra_ctx),
             ExprKind::BinOp { op, lhs, rhs } => {
                 self.check_binop(ctx, op, lhs, rhs, expr.span, extra_ctx)
@@ -336,6 +337,39 @@ impl Env<'_> {
         }
 
         resolved_field.ty.kind.clone()
+    }
+
+    /// Checks the given index expression.
+    fn check_index_expr(
+        &self,
+        ctx: &mut AnalysisCtx,
+        list: &Expr,
+        index: &Expr,
+        extra_ctx: &ExtraExprCtx,
+    ) -> TyKind {
+        let list_ty = self.check_expr(ctx, list, extra_ctx);
+        if list_ty.contains_err() {
+            return TyKind::Error;
+        }
+
+        let index_ty = self.check_expr(ctx, index, extra_ctx);
+        if index_ty.contains_err() {
+            return TyKind::Error;
+        }
+
+        if !matches!(index_ty.kind, TyKind::Int { .. }) {
+            return ctx.ty_err("expected index to be an integer", &index_ty, index.span);
+        }
+
+        let TyKind::Array { item_ty } = &list_ty.kind else {
+            ctx.add_diagnostic(Diagnostic::error(
+                "index expressions only work with list types",
+                Label::new("expected list type", list.span),
+            ));
+            return TyKind::Error;
+        };
+
+        item_ty.kind.clone()
     }
 
     /// Checks the given unary operation.

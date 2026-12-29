@@ -250,6 +250,7 @@ Expr =
 | PrefixExpr
 | InfixExpr
 | FieldAccess
+| IndexExpr
 | PeekExpr
 | ConcatExpr
 
@@ -344,6 +345,10 @@ BareField =
 // Only usable in some contexts.
 MetaField =
   '$' name:'ident'
+
+/// An expression that indexes into a list.
+IndexExpr =
+  list:Expr '[' index:Expr ']'
 
 // Parses a value of the parse type at `offset` (or the current offset) without updating the offset.
 PeekExpr =

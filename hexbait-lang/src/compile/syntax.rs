@@ -193,6 +193,8 @@ pub enum NodeKind {
     PrefixExpr,
     /// A field access expression: `.val.field`.
     FieldAccess,
+    /// An index expression: `val[index]`.
+    IndexExpr,
     /// A bare field consisting of an identifier.
     BareField,
     /// A meta field consisting of a metavariable.

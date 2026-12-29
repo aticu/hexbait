@@ -128,6 +128,13 @@ pub enum ExprKind {
         /// The field to access.
         field: Spanned<Symbol>,
     },
+    /// An index expression.
+    Index {
+        /// The list that is being indexed.
+        list: Box<Expr>,
+        /// The index into the list.
+        index: Box<Expr>,
+    },
     /// A unary operator expression.
     UnOp {
         /// The operator.

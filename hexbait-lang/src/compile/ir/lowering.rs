@@ -714,6 +714,7 @@ impl LoweringCtx<'_> {
             ast::Expr::PrefixExpr(prefix_expr) => self.lower_prefix_expr(prefix_expr),
             ast::Expr::InfixExpr(infix_expr) => self.lower_infix_expr(infix_expr),
             ast::Expr::FieldAccess(field_access) => self.lower_field_access(field_access),
+            ast::Expr::IndexExpr(index_expr) => self.lower_index_expr(index_expr),
             ast::Expr::PeekExpr(peek_expr) => self.lower_peek_expr(peek_expr),
             ast::Expr::ConcatExpr(concat_expr) => self.lower_concat_expr(concat_expr),
         }
@@ -946,6 +947,17 @@ impl LoweringCtx<'_> {
                 inner: field,
                 span: field_span,
             },
+        }
+    }
+
+    /// Lowers the given AST index expression to IR.
+    fn lower_index_expr(&mut self, index_expr: ast::IndexExpr) -> ExprKind {
+        let list = required_field!(index_expr => list ? self => ExprKind::Error);
+        let index = required_field!(index_expr => index ? self => ExprKind::Error);
+
+        ExprKind::Index {
+            list: Box::new(self.lower_expr(list)),
+            index: Box::new(self.lower_expr(index)),
         }
     }
 
@@ -1230,6 +1242,7 @@ impl LoweringCtx<'_> {
             | ExprKind::Last
             | ExprKind::Len
             | ExprKind::FieldAccess { .. }
+            | ExprKind::Index { .. }
             | ExprKind::BinOp { .. }
             | ExprKind::Peek { .. }
             | ExprKind::Concat { .. } => {
